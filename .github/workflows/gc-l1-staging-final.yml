@@ -1,0 +1,51 @@
+name: GC — L1 — Staging Format Revalidation
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  STAGING_SHA: dcee722ebe10c0b0023e7a57c4f4366e67706fb7
+  PREVIOUS_SHA: 9c8c8231bfe551574adc6e153d76c84922be4f69
+  PREVIOUS_TREE: 39766092e9cf7c2c2df49a173998c4fd5cc58e2f
+  BASE_SHA: d0d2422c7e7d9ecd0d9fbc1c224a01797bf9cb04
+jobs:
+  final:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          repository: Johnny-Kao/physrisk
+          ref: ${{ env.STAGING_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+      - name: Verify semantic equivalence to prior T3
+        run: |
+          test "$(git rev-parse HEAD)" = "$STAGING_SHA"
+          test "$(git rev-parse "$PREVIOUS_SHA^{tree}")" = "$PREVIOUS_TREE"
+          test "$(git rev-parse HEAD^)" = "$PREVIOUS_SHA"
+          git diff --check "$BASE_SHA"..HEAD
+          test "$(git diff --name-only "$BASE_SHA"..HEAD)" = "$(printf '%s\n' src/physrisk/kernel/impact_aggregator.py tests/risk_models/test_sparse_portfolio_cap.py)"
+          python3 - <<'PY'
+          import ast, pathlib, subprocess, os
+          for path in subprocess.check_output(["git", "diff", "--name-only", os.environ["PREVIOUS_SHA"], "HEAD"], text=True).splitlines():
+              previous = subprocess.check_output(["git", "show", os.environ["PREVIOUS_SHA"] + ":" + path], text=True)
+              assert ast.dump(ast.parse(previous)) == ast.dump(ast.parse(pathlib.Path(path).read_text())), path
+              print("AST equivalent:", path)
+          PY
+          git log -3 --format='%H %an <%ae> %s'
+      - run: uv sync --locked --python 3.12 --no-default-groups --group test --group dev
+      - name: Native pre-commit, regression and package build
+        run: |
+          mkdir -p evidence
+          uv run --no-sync pre-commit run --all-files | tee evidence/pre-commit.log
+          git diff --exit-code
+          uv run --no-sync pytest -m 'not live_data' -q tests/risk_models/test_portfolio_models.py tests/risk_models/test_sparse_portfolio_cap.py --junitxml=evidence/pytest.xml
+          uv build 2>&1 | tee evidence/build.log
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: final-format-revalidation
+          path: evidence/
+          if-no-files-found: warn
