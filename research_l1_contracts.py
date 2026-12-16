@@ -35,9 +35,13 @@ def exercise(fn, case):
         def total_insurable_value(self, asset, currency):
             trace.append(("tiv",asset.id,currency))
             counts["tiv"]+=1
-            if case=="mutable_group" and counts["tiv"]==9:
+            # Six initial TIV reads plus eight in the first insured batch.
+            # Change an inactive asset during the second batch, after pruning.
+            if case=="mutable_group" and counts["tiv"]==17:
                 assets[2].aggregation_id="new"
-            if case=="mutable_id" and counts["tiv"]==9:
+            if case=="mutable_group_existing" and counts["tiv"]==17:
+                assets[2].aggregation_id="b"
+            if case=="mutable_id" and counts["tiv"]==17:
                 assets[2].id="changed"
             if case=="nan_cap" and asset is assets[2]:
                 return float("nan")
@@ -129,7 +133,7 @@ def compare(case):
 
 if __name__=="__main__":
     results=[]
-    for case in ["stateful","custom_negative_loss","nan_cap","inf_cap","negative_inf_cap","negative_cap","negative_zero_cap","missing_ids","chronic","mutable_group","mutable_id"]:
+    for case in ["stateful","custom_negative_loss","nan_cap","inf_cap","negative_inf_cap","negative_cap","negative_zero_cap","missing_ids","chronic","mutable_group","mutable_group_existing","mutable_id"]:
         try:
             result=compare(case)
         except Exception as exc:
