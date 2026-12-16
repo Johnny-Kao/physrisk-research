@@ -393,6 +393,8 @@ def _run_simulation(
         inputs.all_acute_impacted_assets,
     )
 
+    cap_assets: dict[tuple[_SimulationAggregators, QuantityType], list[Asset]] = {}
+
     # for a batch of events
     for event_start in range(0, n_events, event_batch_sz):
         for aggs in all_aggs:
@@ -503,12 +505,24 @@ def _run_simulation(
                 (QuantityType.REVENUE_LOSS, asset_revenue),
                 (QuantityType.COSTS_INCREASE, asset_revenue),
             ]:
-                for asset in inputs.all_assets:
+                # The first batch creates all portfolio keys, including zero losses.
+                # Subsequent batches visit only assets with a loss pool or a cap
+                # for which min(0, cap) is not zero. Pool membership is invariant
+                # across batches because the same acute/chronic inputs are visited.
+                plan_key = (aggs, qt)
+                assets = cap_assets.get(plan_key, inputs.all_assets)
+                active_assets = []
+                for asset in assets:
+                    key = RiskQuantityKey(quantity=qt, asset=asset)
+                    cap_value = cap[asset]
+                    if event_start == 0 and (
+                        key in aggs.by_asset_batch.aggregation_pools
+                        or not cap_value >= 0
+                    ):
+                        active_assets.append(asset)
                     capped = np.minimum(
-                        aggs.by_asset_batch.aggregation_pools.get(
-                            RiskQuantityKey(quantity=qt, asset=asset), np.array(0.0)
-                        ),
-                        cap[asset],
+                        aggs.by_asset_batch.aggregation_pools.get(key, np.array(0.0)),
+                        cap_value,
                     )
                     aggs.portfolio.aggregate(
                         asset,
@@ -517,6 +531,8 @@ def _run_simulation(
                         capped,
                         slice=(slice(event_start, event_end),),
                     )
+                if event_start == 0:
+                    cap_assets[plan_key] = active_assets
 
         if (event_end // event_batch_sz) % 20 == 0:
             logger.info(f"Processed {event_end} events out of {n_events}.")
