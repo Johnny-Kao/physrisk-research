@@ -1,0 +1,34 @@
+name: GC — Portfolio Leverage Decision Tree
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  portfolio:
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [L0, L1, L2, L3, L4, L5, L6]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+      - run: uv sync --locked --python 3.12 --no-default-groups --group test
+      - name: Record environment
+        run: |
+          git rev-parse HEAD
+          lscpu
+          uv run --no-sync python -c 'import sys,numpy,scipy;print(sys.version,numpy.__version__,scipy.__version__)'
+      - name: Full portfolio benchmark and exact output comparison
+        run: uv run --no-sync python research_leverage.py ${{ matrix.mode }}
+      - name: Native portfolio regression
+        run: uv run --no-sync python research_leverage.py native ${{ matrix.mode }}
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: leverage-${{ matrix.mode }}
+          path: evidence/
+          if-no-files-found: error
