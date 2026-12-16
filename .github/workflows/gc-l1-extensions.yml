@@ -1,0 +1,27 @@
+name: GC — L1 — Extension Contracts
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  extensions:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+      - run: uv sync --locked --python 3.12 --no-default-groups --group test
+      - name: Pin exact baseline source
+        run: |
+          git show d0d2422c7e7d9ecd0d9fbc1c224a01797bf9cb04:src/physrisk/kernel/impact_aggregator.py > "$RUNNER_TEMP/l1-baseline.py"
+          echo "L1_BASELINE_SOURCE=$RUNNER_TEMP/l1-baseline.py" >> "$GITHUB_ENV"
+      - run: uv run --no-sync python research_l1_contracts.py
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: extension-contracts
+          path: evidence/
+          if-no-files-found: error
