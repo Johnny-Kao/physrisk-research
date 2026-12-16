@@ -1,0 +1,52 @@
+name: GC — T0 — Baseline and Hot Path Probe
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  baseline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+      - name: Locked environment
+        run: |
+          uv sync --locked --python 3.12 --no-default-groups --group test
+          uv run --no-sync python -c 'import sys,numpy,scipy,physrisk; print(sys.version,numpy.__version__,scipy.__version__)'
+          git rev-parse HEAD
+          lscpu
+      - name: Native workload profile
+        run: |
+          mkdir -p evidence
+          uv run --no-sync python - <<'PY'
+          import cProfile, pstats, pytest
+          workloads = {
+              "beta": ["tests/vulnerability_models/test_real_estate_models.py", "tests/vulnerability_models/test_example_models.py"],
+              "copula": ["tests/api/test_impact_requests.py::test_thermal_power_generation"],
+              "portfolio": ["tests/risk_models/test_portfolio_models.py"],
+          }
+          failed = False
+          for label, paths in workloads.items():
+              profiler = cProfile.Profile()
+              status = profiler.runcall(pytest.main, ["-m", "not live_data", "-q", *paths])
+              profiler.dump_stats(f"evidence/{label}.prof")
+              with open(f"evidence/{label}.txt", "w") as out:
+                  print(f"pytest exit={status}", file=out)
+                  stats = pstats.Stats(profiler, stream=out).sort_stats("cumulative")
+                  stats.print_stats(60)
+                  stats.print_stats("vulnerability_model|vulnerability_matrix_provider|thermal_power_generation_models|_distn_infrastructure|_multivariate")
+              print(label, "exit", status)
+              failed |= status != 0
+          raise SystemExit(int(failed))
+          PY
+      - name: Preserve evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: t0-baseline-profile
+          path: evidence/
+          if-no-files-found: warn
