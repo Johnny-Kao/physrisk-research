@@ -394,6 +394,7 @@ def _run_simulation(
     )
 
     cap_assets: dict[tuple[_SimulationAggregators, QuantityType], list[Asset]] = {}
+    asset_metadata: list[tuple[Optional[str], Optional[str]]] = []
 
     # for a batch of events
     for event_start in range(0, n_events, event_batch_sz):
@@ -480,6 +481,21 @@ def _run_simulation(
                             # aggregated impacts for batch of events for (asset, quantity) combinations - more combinations, but only for the batch
                             aggs.by_asset_batch.aggregate(asset, hazard_type, qt, val)
 
+        # Financial/insurance providers can change asset metadata during sampling.
+        # A zero loss still creates portfolio keys and records contributors.
+        # Fall back to the full cap loop if any asset's metadata has changed.
+        if event_start == 0:
+            asset_metadata = [
+                (asset.id, asset.aggregation_id) for asset in inputs.all_assets_list
+            ]
+        elif cap_assets and any(
+            asset.id != asset_id or asset.aggregation_id != aggregation_id
+            for asset, (asset_id, aggregation_id) in zip(
+                inputs.all_assets_list, asset_metadata
+            )
+        ):
+            cap_assets.clear()
+
         for aggs in all_aggs:
             # chronic impacts applies to revenue loss (not mitigated by insurance):
             for hazard_type in inputs.chronic_hazards_in_scope:
@@ -506,12 +522,15 @@ def _run_simulation(
                 (QuantityType.COSTS_INCREASE, asset_revenue),
             ]:
                 # The first batch creates all portfolio keys, including zero losses.
-                # Subsequent batches visit only assets with a loss pool or a cap
-                # for which min(0, cap) is not zero. Pool membership is invariant
-                # across batches because the same acute/chronic inputs are visited.
+                # With unchanged metadata, subsequent batches visit only assets
+                # with a loss pool or a cap for which min(0, cap) is not zero.
+                # Pool membership is invariant across batches because the same
+                # acute/chronic inputs are visited.
                 plan_key = (aggs, qt)
-                assets = cap_assets.get(plan_key, inputs.all_assets)
-                active_assets = []
+                assets = (
+                    cap_assets[plan_key] if plan_key in cap_assets else inputs.all_assets
+                )
+                active_assets: list[Asset] = []
                 for asset in assets:
                     key = RiskQuantityKey(quantity=qt, asset=asset)
                     cap_value = cap[asset]

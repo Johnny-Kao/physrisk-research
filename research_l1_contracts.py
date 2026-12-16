@@ -16,12 +16,11 @@ from physrisk.kernel.insurance_model import SectoralInsuranceData
 from physrisk.kernel.risk import QuantityType
 from research_l1_qc import BASE, CANDIDATE
 
-def normalize_key(k):
-    return (k.quantity, k.asset.id if k.asset is not None else None,
-            k.aggregation_id, k.hazard_type, k.mitigated)
-
 def exercise(fn, case):
     assets=[Asset(id=str(i),latitude=0.,longitude=0.,aggregation_id="a" if i<3 else "b") for i in range(6)]
+    def normalize_key(k):
+        return (k.quantity, assets.index(k.asset) if k.asset is not None else None,
+                k.aggregation_id, k.hazard_type, k.mitigated)
     if case=="missing_ids":
         assets[4].id=None
         assets[5].id=None
@@ -37,12 +36,22 @@ def exercise(fn, case):
             counts["tiv"]+=1
             # Six initial TIV reads plus eight in the first insured batch.
             # Change an inactive asset during the second batch, after pruning.
-            if case=="mutable_group" and counts["tiv"]==17:
-                assets[2].aggregation_id="new"
-            if case=="mutable_group_existing" and counts["tiv"]==17:
-                assets[2].aggregation_id="b"
-            if case=="mutable_id" and counts["tiv"]==17:
-                assets[2].id="changed"
+            if counts["tiv"]==17:
+                if case in ("mutable_group", "mutable_group_revert"):
+                    assets[2].aggregation_id="new"
+                    trace.append(("mutation",case,17))
+                elif case=="mutable_group_existing":
+                    assets[2].aggregation_id="b"
+                    trace.append(("mutation",case,17))
+                elif case=="mutable_active_group":
+                    assets[0].aggregation_id="new"
+                    trace.append(("mutation",case,17))
+                elif case=="mutable_id":
+                    assets[2].id="changed"
+                    trace.append(("mutation",case,17))
+            if case=="mutable_group_revert" and counts["tiv"]==25:
+                assets[2].aggregation_id="a"
+                trace.append(("mutation",case,25))
             if case=="nan_cap" and asset is assets[2]:
                 return float("nan")
             if case=="negative_zero_cap" and asset is assets[2]:
@@ -70,6 +79,9 @@ def exercise(fn, case):
             return super().frac_disruption_to_revenue_loss(asset,impact,year,currency)
     def insurance(asset,hazard,qt):
         counts["insurance"]+=1
+        if case=="mutable_insurance" and counts["insurance"]==9:
+            assets[2].aggregation_id="new"
+            trace.append(("mutation",case,9))
         trace.append(("insurance",asset.id,hazard.__name__,qt))
         return SectoralInsuranceData(uptake=(counts["insurance"]%5)/4 if case=="stateful" else .5,deductable=.05,limit=.7)
     fm=Model(data_provider=Provider(),downtime_config=[])
@@ -113,6 +125,9 @@ def compare(case):
     b,bt,bc,be,br=exercise(CANDIDATE,case)
     checks={}
     checks["provider_trace"]=at==bt
+    if case.startswith("mutable_"):
+        expected=2 if case=="mutable_group_revert" else 1
+        checks["mutation_exercised"]=sum(t[0]=="mutation" for t in at)==expected and sum(t[0]=="mutation" for t in bt)==expected
     checks["exception"]=ae==be
     checks["raw_keys_order"]=list(a)==list(b)
     checks["contributions"]=ac==bc
@@ -120,6 +135,8 @@ def compare(case):
     try:
         for k in a:
             np.testing.assert_array_equal(a[k],b[k])
+            zero = a[k] == 0
+            np.testing.assert_array_equal(np.signbit(a[k][zero]),np.signbit(b[k][zero]))
         for k in ar:
             x,y=ar[k],br[k]
             np.testing.assert_array_equal(x.values,y.values)
@@ -133,7 +150,7 @@ def compare(case):
 
 if __name__=="__main__":
     results=[]
-    for case in ["stateful","custom_negative_loss","nan_cap","inf_cap","negative_inf_cap","negative_cap","negative_zero_cap","missing_ids","chronic","mutable_group","mutable_group_existing","mutable_id"]:
+    for case in ["stateful","custom_negative_loss","nan_cap","inf_cap","negative_inf_cap","negative_cap","negative_zero_cap","missing_ids","chronic","mutable_group","mutable_group_existing","mutable_id","mutable_group_revert","mutable_active_group","mutable_insurance"]:
         try:
             result=compare(case)
         except Exception as exc:
@@ -144,3 +161,5 @@ if __name__=="__main__":
     os.makedirs("evidence",exist_ok=True)
     with open("evidence/extension-contracts.json","w") as f:
         json.dump(results,f,indent=2)
+    if any(r["status"] != "PASS" for r in results):
+        raise SystemExit(1)

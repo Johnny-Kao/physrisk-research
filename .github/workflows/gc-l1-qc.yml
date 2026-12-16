@@ -38,6 +38,7 @@ jobs:
         if: matrix.group == 'contracts'
         run: |
           uv run --no-sync python research_l1_qc.py contracts
+          uv run --no-sync python research_l1_contracts.py
           uv run --no-sync pytest -m 'not live_data' -q tests/risk_models/test_portfolio_models.py
       - name: Representative pipeline performance
         if: matrix.group == 'representative'
