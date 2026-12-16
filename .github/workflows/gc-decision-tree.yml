@@ -1,0 +1,37 @@
+name: GC — T1 — Decision Tree Batch
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  branch:
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [aggregation, beta, copula]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+      - run: uv sync --locked --python 3.12 --no-default-groups --group test
+      - name: Independent candidates, shared environment
+        env:
+          GROUP: ${{ matrix.group }}
+        run: |
+          case "$GROUP" in
+            aggregation) modes="A0 A1 A2 A3";;
+            beta) modes="B1 B2 B3";;
+            copula) modes="C1 C2";;
+          esac
+          for mode in $modes; do
+            uv run --no-sync python research_batch.py "$mode"
+          done
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: decision-${{ matrix.group }}
+          path: evidence/
+          if-no-files-found: error
