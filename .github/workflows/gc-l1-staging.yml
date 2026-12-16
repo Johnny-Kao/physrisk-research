@@ -1,0 +1,126 @@
+name: GC — L1 — Staging T3
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  STAGING_SHA: e50de6b0161da03dca325eb8f3e0dc624108814f
+  BASE_SHA: d0d2422c7e7d9ecd0d9fbc1c224a01797bf9cb04
+  PR651_HEAD: c03a20b49d98d6e93cb4835966e5206112146dd4
+  PR651_BASE: d7e831f501e0e96403e48d99b1e054fd9004fbb9
+jobs:
+  validate:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: native
+            python: "3.11"
+          - group: native
+            python: "3.12"
+          - group: native
+            python: "3.13"
+          - group: style-build
+            python: "3.12"
+          - group: representative
+            python: "3.12"
+          - group: large
+            python: "3.12"
+          - group: overlap
+            python: "3.12"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          repository: Johnny-Kao/physrisk
+          ref: ${{ env.STAGING_SHA }}
+          fetch-depth: 0
+          path: candidate
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+      - name: Verify exact source and clean submission scope
+        working-directory: candidate
+        run: |
+          test "$(git rev-parse HEAD)" = "$STAGING_SHA"
+          test "$(git merge-base HEAD "$BASE_SHA")" = "$BASE_SHA"
+          test "$(git rev-list --count "$BASE_SHA"..HEAD)" = 2
+          test "$(git diff --name-only "$BASE_SHA"..HEAD)" = "$(printf '%s\n' src/physrisk/kernel/impact_aggregator.py tests/risk_models/test_sparse_portfolio_cap.py)"
+          git diff --check "$BASE_SHA"..HEAD
+          git show "$BASE_SHA":src/physrisk/kernel/impact_aggregator.py > "$RUNNER_TEMP/l1-baseline.py"
+          echo "L1_BASELINE_SOURCE=$RUNNER_TEMP/l1-baseline.py" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/l1-harness"
+          cp ../harness/research_leverage.py ../harness/research_l1_qc.py ../harness/research_l1_contracts.py "$RUNNER_TEMP/l1-harness/"
+          echo "L1_HARNESS=$RUNNER_TEMP/l1-harness" >> "$GITHUB_ENV"
+          echo "PYTHONPATH=$PWD:$PWD/src" >> "$GITHUB_ENV"
+          git log -2 --format='%H %s'
+          lscpu
+      - name: Overlay exact #651 (integration only)
+        if: matrix.group == 'overlap'
+        working-directory: candidate
+        run: |
+          git fetch https://github.com/os-climate/physrisk.git refs/pull/651/head
+          test "$(git rev-parse FETCH_HEAD)" = "$PR651_HEAD"
+          git diff "$PR651_BASE" "$PR651_HEAD" -- | git apply --3way
+          git diff --cached --name-only
+          git diff --exit-code "$STAGING_SHA" -- src/physrisk/kernel/impact_aggregator.py tests/risk_models/test_sparse_portfolio_cap.py
+      - name: Locked dependency environment
+        working-directory: candidate
+        run: uv sync --locked --python ${{ matrix.python }} --no-default-groups --group test
+      - name: Full offline native suite and differential contracts
+        if: matrix.group == 'native'
+        working-directory: candidate
+        run: |
+          uv run --no-sync python "$L1_HARNESS/research_l1_qc.py" contracts
+          uv run --no-sync python "$L1_HARNESS/research_l1_contracts.py"
+          uv run --no-sync pytest -m 'not live_data' --junitxml=evidence/pytest.xml
+      - name: Native pre-commit and package build
+        if: matrix.group == 'style-build'
+        working-directory: candidate
+        run: |
+          mkdir -p evidence
+          uv sync --locked --python 3.12 --no-default-groups --group test --group dev
+          set +e
+          uv run --no-sync pre-commit run --all-files > evidence/pre-commit.log 2>&1
+          lint=$?
+          uv build > evidence/build.log 2>&1
+          build=$?
+          cat evidence/pre-commit.log evidence/build.log
+          git diff --stat
+          git diff -- src/physrisk/kernel/impact_aggregator.py tests/risk_models/test_sparse_portfolio_cap.py > evidence/format-diff.patch
+          printf 'precommit=%s\nbuild=%s\n' "$lint" "$build" > evidence/status.txt
+          test "$lint" -eq 0 && test "$build" -eq 0
+      - name: Representative exact-HEAD performance
+        if: matrix.group == 'representative'
+        working-directory: candidate
+        run: |
+          for case in sparse moderate dense mixed chronic insured large; do
+            uv run --no-sync python "$L1_HARNESS/research_l1_qc.py" bench "$case"
+            uv run --no-sync python "$L1_HARNESS/research_l1_qc.py" measure "$case" base
+            uv run --no-sync python "$L1_HARNESS/research_l1_qc.py" measure "$case" candidate
+          done
+      - name: 100k assets by 50k events
+        if: matrix.group == 'large'
+        working-directory: candidate
+        run: |
+          uv run --no-sync python "$L1_HARNESS/research_l1_qc.py" bench large100k
+          uv run --no-sync python "$L1_HARNESS/research_l1_qc.py" measure large100k base
+          uv run --no-sync python "$L1_HARNESS/research_l1_qc.py" measure large100k candidate
+      - name: Verify additive behavior with #651
+        if: matrix.group == 'overlap'
+        working-directory: candidate
+        run: |
+          uv run --no-sync python "$L1_HARNESS/research_l1_qc.py" contracts
+          uv run --no-sync python "$L1_HARNESS/research_l1_contracts.py"
+          uv run --no-sync pytest -m 'not live_data' -q tests/risk_models/ tests/vulnerability_models/test_config_based_uncertainty.py
+          uv run --no-sync python "$L1_HARNESS/research_l1_qc.py" bench large
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: staging-t3-${{ matrix.group }}-${{ matrix.python }}
+          path: candidate/evidence/
+          if-no-files-found: warn
