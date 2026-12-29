@@ -1,0 +1,55 @@
+name: "GC — demand-aware batch API integration"
+on:
+  push:
+    branches: [research/matrix-663-20261230]
+    paths:
+      - research_matrix_integration.py
+      - .github/workflows/gc-matrix-integration.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  OPENBLAS_NUM_THREADS: "1"
+  OMP_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"
+jobs:
+  integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - case: summary
+            assets: 512
+          - case: details
+            assets: 64
+          - case: drilldown
+            assets: 64
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          persist-credentials: false
+          path: research
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          repository: joemoorhouse/physrisk
+          ref: beef39ffb55831161998b7562558375278fa32d9
+          persist-credentials: false
+          path: upstream
+      - uses: astral-sh/setup-uv@v7
+      - name: Locked environment and exact upstream
+        working-directory: upstream
+        run: |
+          test "$(git rev-parse HEAD)" = beef39ffb55831161998b7562558375278fa32d9
+          uv sync --locked --python 3.12 --no-default-groups --group test
+          uv run --no-sync python -c 'import physrisk,numpy,scipy;print(physrisk.__file__,numpy.__version__,scipy.__version__)'
+      - name: Native mocked API differential and fresh-process CPU/RSS
+        working-directory: upstream
+        run: uv run --no-sync python ../research/research_matrix_integration.py --case ${{ matrix.case }} --assets ${{ matrix.assets }} --out ../evidence
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: integration-${{ matrix.case }}
+          path: evidence/
+          if-no-files-found: warn
