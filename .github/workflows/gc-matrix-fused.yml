@@ -1,0 +1,58 @@
+name: "GC — causal model fused matrix evaluation"
+on:
+  push:
+    branches: [research/matrix-663-20261230]
+    paths:
+      - research_matrix_fused.py
+      - .github/workflows/gc-matrix-fused.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  OPENBLAS_NUM_THREADS: "1"
+  OMP_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"
+jobs:
+  integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - case: dense
+            assets: 10000
+            events: 4096
+          - case: sparse
+            assets: 100000
+            events: 4096
+          - case: dense
+            assets: 512
+            events: 512
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          persist-credentials: false
+          path: research
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          repository: joemoorhouse/physrisk
+          ref: beef39ffb55831161998b7562558375278fa32d9
+          persist-credentials: false
+          path: upstream
+      - uses: astral-sh/setup-uv@v7
+      - name: Locked environment and exact upstream
+        working-directory: upstream
+        run: |
+          test "$(git rev-parse HEAD)" = beef39ffb55831161998b7562558375278fa32d9
+          uv sync --locked --python 3.12 --no-default-groups --group test
+          uv run --no-sync python -c 'import physrisk,numpy,scipy;print(physrisk.__file__,numpy.__version__,scipy.__version__)'
+      - name: Causal stage attribution and fused differential
+        working-directory: upstream
+        run: uv run --no-sync python ../research/research_matrix_fused.py --case ${{ matrix.case }} --assets ${{ matrix.assets }} --events ${{ matrix.events }} --out ../evidence
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: fused-${{ matrix.case }}-${{ matrix.assets }}
+          path: evidence/
+          if-no-files-found: warn
