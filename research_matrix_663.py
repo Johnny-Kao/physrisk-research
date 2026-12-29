@@ -33,12 +33,13 @@ def v2(mode):
     # Exact identity construction, copy, and multiplication used by deterministic model.
     # Candidate only models no-details path with finite input; no production API changes.
     rng = np.random.default_rng(114)
+    # Import the same dependencies before starting either timed variant.
+    from physrisk.kernel.vulnerability_distrib import VulnerabilityDistrib
+    from physrisk.kernel.hazards import RiverineInundation
     probs = rng.random((12000, 50))
     probs /= probs.sum(axis=1, keepdims=True)
     def run():
         if mode == "baseline":
-            from physrisk.kernel.vulnerability_distrib import VulnerabilityDistrib
-            from physrisk.kernel.hazards import RiverineInundation
             edges = np.arange(51.)
             details = [VulnerabilityDistrib(RiverineInundation, edges, edges, np.eye(50), "test")
                        for _ in range(len(probs))]
@@ -194,21 +195,25 @@ def run_one(candidate,mode):
     cpu = time.process_time()-cpu
     # Keep output alive at measurement point.
     assert out is not None
-    return {"wall_s":elapsed,"cpu_s":cpu,"peak_rss_kib":resource.getrusage(resource.RUSAGE_SELF).ru_maxrss}
+    # Linux VmHWM belongs to this exec image; ru_maxrss can inherit parent's peak.
+    hwm = next(int(line.split()[1]) for line in Path("/proc/self/status").read_text().splitlines()
+               if line.startswith("VmHWM:"))
+    return {"wall_s":elapsed,"cpu_s":cpu,"peak_rss_kib":hwm,
+            "ru_maxrss_kib_diagnostic":resource.getrusage(resource.RUSAGE_SELF).ru_maxrss}
 
 def run_probe(candidate,outdir):
-    # Correctness is a separate process from the fresh-process measurement runs.
-    a=FACTORIES[candidate]("baseline")()
-    b=FACTORIES[candidate]("candidate")()
-    max_abs=compare(a,b)
-    del a,b
-    gc.collect()
+    # Measure before allocating the large correctness-check workloads in this parent.
     runs={"baseline":[],"candidate":[]}
     for mode in ("baseline","candidate","candidate","baseline","baseline","candidate"):
         cmd=[sys.executable,__file__,"--candidate",candidate,"--measure",mode]
         proc=subprocess.run(cmd,check=True,capture_output=True,text=True)
         marker=next(x for x in proc.stdout.splitlines() if x.startswith("MEASURE "))
         runs[mode].append(json.loads(marker[8:]))
+    a=FACTORIES[candidate]("baseline")()
+    b=FACTORIES[candidate]("candidate")()
+    max_abs=compare(a,b)
+    del a,b
+    gc.collect()
     med={k:{x:statistics.median(t[x] for t in v) for x in v[0]} for k,v in runs.items()}
     report={"candidate":candidate,"equivalence":"PASS (rtol=1e-12, atol=1e-13)",
             "max_abs_diff":max_abs,"runs":runs,"median":med,
