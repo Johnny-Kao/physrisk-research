@@ -207,7 +207,7 @@ def main(a):
     x=run(impacts,fm,"baseline",a.events)
     y=run(impacts,fm,"fused",a.events)
     err=phase3.difference(x,y); counts=dict(COUNTS)
-    assert counts["hazard_event_pairs"]>0 and counts["simulation_fallback"]==0,counts
+    assert counts["hazard_event_pairs"]>0 and counts.get("simulation_fallback",0)==0,counts
     med={k:{m:statistics.median(i[m] for i in v) for m in ("cpu","wall","rss_kib","init_cpu")} for k,v in results.items()}
     stages={k:{s:statistics.median(i["stages"].get(s,0) for i in v) for s in v[0]["stages"]} for k,v in results.items()}
     report=dict(case=a.case,assets=a.assets,events=a.events,error=err,counts=counts,median=med,stages=stages,runs=results,
