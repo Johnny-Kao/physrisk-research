@@ -49,7 +49,7 @@ jobs:
           uv run --no-sync python -c 'import physrisk,numpy,scipy;print(physrisk.__file__,numpy.__version__,scipy.__version__)'
       - name: Native aggregate_impacts differential and fresh-process CPU/RSS
         working-directory: upstream
-        run: uv run --no-sync python ../research/research_matrix_integration.py --case ${{ matrix.case }} --assets ${{ matrix.assets }} --events ${{ matrix.events }} --out ../evidence
+        run: uv run --no-sync python ../research/research_matrix_simulation.py --case ${{ matrix.case }} --assets ${{ matrix.assets }} --events ${{ matrix.events }} --out ../evidence
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
