@@ -12,3 +12,10 @@ Direct native aggregate_impacts differential on exact #663, with a replacement r
 
 ### Baseline boundary finding
 Run 52613525558 job 162809586554: native #663 (before invoking candidate) fails for n_events=513/event_batch_sz=256, _run_simulation line 539 → Aggregator.aggregate line 91, ValueError: non-broadcastable output operand with shape (1,) doesn't match broadcast shape (256,). Existing by_asset_batch.zero() retains previous batch shape, causing broadcast of last single-event result across a 256-element pool. Retain failed run; benchmark full batches separately at 512 events, workflow HEAD a2e89fca9c09e08ce22dab563b61ff26c69d4e67. No upstream change or claim that candidate passes partial case yet.
+
+### Phase 3 corrected run results
+Run 52613702096, workflow HEAD a2e89fca9c09e08ce22dab563b61ff26c69d4e67, 3/3 success. All raw portfolio arrays and summary/drilldown numerical outputs matched exactly (maximum absolute error zero). Median CPU seconds and VmHWM KiB, three fresh subprocess trials each:
+- Dense 512, 512 events: 0.090567 → 0.088726 s (1.021x), 255352 → 259704 KiB (+1.70%), 2293 keys.
+- Dense 10000, 4096 events: 5.304309 → 3.637097 s (1.458x), 354080 → 396524 KiB (+11.99%), 35555 keys. Independent initial job 162809586133 6.768 → 4.744 s (1.427x), +11.98% RSS.
+- Sparse 100000, 4096 events: 14.813737 → 14.435440 s (1.026x), 770776 → 771724 KiB (+0.12%), 203503 keys.
+Interpretation: material gain on dense acute computations, marginal on sparse workloads already addressed in #663. Native classification/chronic arrays/drilldown are included in aggregate_impacts timing; external I/O and API serialization excluded. Candidate memory goes up for dense batches; follow-up should profile stage costs, budget temporary matrices, and evaluate fused/streamed reductions without altering RNG or statistical contract. No staging/upstream modifications.
