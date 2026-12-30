@@ -11,6 +11,13 @@ from physrisk.kernel.impact_distrib import ImpactType
 def native(curve, edges, p):
     return curve.prob_matrix_for_indicator_bins(edges).T @ p
 
+def dense_batch(curve, edges, p):
+    # Preserve native midpoint CDF semantics, but remove per-row Python calls.
+    e = curve.interpolate_cdfs(edges.ravel()).reshape(edges.shape[0],edges.shape[1],-1)
+    mid = (e[:, :-1, :] + e[:, 1:, :]) * .5
+    matrix = mid[:, :, 1:] - mid[:, :, :-1]
+    return np.einsum("bnm,bn->bm", matrix, p)
+
 def project(curve, edges, p):
     # Rows are independent. Grouping requires the SAME selected curve, not the same edges.
     # Only support finite float64, strictly increasing pillar grid; preserve native otherwise.
@@ -66,6 +73,7 @@ def verify():
             p *= rng.uniform(0,1,size=(64,1))
             p[1] = 0
             want = np.stack([native(curve, a, b) for a,b in zip(e,p)])
+            np.testing.assert_allclose(dense_batch(curve,e,p),want,rtol=1e-11,atol=2e-14)
             got = project(curve,e,p)
             np.testing.assert_allclose(got,want,rtol=1e-11,atol=2e-14)
             maxerr = max(maxerr, float(np.max(np.abs(got-want))))
@@ -105,6 +113,8 @@ def bench(mode, rows, n, m, chunk):
         p/=p.sum(axis=1,keepdims=True)
         if mode=="native":
             out=np.stack([native(curve,a,q) for a,q in zip(e,p)])
+        elif mode=="dense":
+            out=dense_batch(curve,e,p)
         else:
             out=project(curve,e,p)
         checksum+=float(out.sum())
@@ -112,7 +122,7 @@ def bench(mode, rows, n, m, chunk):
 
 if __name__=="__main__":
     p=argparse.ArgumentParser()
-    p.add_argument("--mode",choices=["verify","native","project"],default="verify")
+    p.add_argument("--mode",choices=["verify","native","dense","project"],default="verify")
     p.add_argument("--rows",type=int,default=32768)
     p.add_argument("--bins",type=int,default=12)
     p.add_argument("--impact",type=int,default=12)
