@@ -601,4 +601,5 @@ if __name__=="__main__":
         grid_cases()
         global_cases()
         provider_paths()
+        scaled_provider()
         print("PHASE4_GENERAL_CONTRACT_PASS")
