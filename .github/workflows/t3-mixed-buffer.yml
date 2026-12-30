@@ -1,0 +1,94 @@
+name: T3 — mixed buffer Staging validation
+on:
+  push:
+    branches: [research/batch-contract-20261230]
+    paths: [.github/workflows/t3-mixed-buffer.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  STAGING_SHA: 740a0e9d59a7fdc3c89598acfa7b3227383e9d6f
+  BASE_SHA: ea87d35edbc520c645c1cb292169e2c1aa95a9b7
+  OPENBLAS_NUM_THREADS: "1"
+  OMP_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"
+jobs:
+  native:
+    name: Native offline tests (Python ${{ matrix.python }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          repository: Johnny-Kao/physrisk
+          ref: ${{ env.STAGING_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+      - name: Verify clean submission boundary
+        run: |
+          test "$(git rev-parse HEAD)" = "$STAGING_SHA"
+          test "$(git merge-base HEAD "$BASE_SHA")" = "$BASE_SHA"
+          test "$(git rev-list --count "$BASE_SHA"..HEAD)" = 2
+          git diff --check "$BASE_SHA"..HEAD
+          test "$(git diff --name-only "$BASE_SHA"..HEAD)" = "$(printf '%s\n' src/physrisk/data/pregenerated_hazard_model.py tests/data/test_data_retrieval.py)"
+          git log -2 --format='%H %an <%ae> %s'
+      - run: uv sync --locked --python ${{ matrix.python }} --no-default-groups --group test
+      - name: Red on baseline, green on exact Staging
+        if: matrix.python == '3.12'
+        run: |
+          mkdir -p evidence
+          file=src/physrisk/data/pregenerated_hazard_model.py
+          git show "$BASE_SHA:$file" > "$file"
+          set +e
+          uv run --no-sync pytest -q tests/data/test_data_retrieval.py -k mixed_buffer_integration --junitxml=evidence/baseline.xml
+          rc=$?
+          set -e
+          git restore "$file"
+          test "$rc" = 1
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          cases = ET.parse("evidence/baseline.xml").findall(".//testcase")
+          assert len(cases) == 2
+          for case in cases:
+              failure = case.find("failure")
+              assert failure is not None and "Arrays are not equal" in (failure.text or ""), (case.attrib, failure)
+          print("Both order-specific native regression tests failed for the expected value mismatch on baseline.")
+          PY
+          git diff --exit-code
+      - name: All offline tests
+        run: |
+          mkdir -p evidence
+          uv run --no-sync pytest -m 'not live_data' -q --junitxml=evidence/pytest.xml
+          git diff --exit-code
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: native-${{ matrix.python }}
+          path: evidence/
+          if-no-files-found: warn
+  quality:
+    name: Native source quality and package build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          repository: Johnny-Kao/physrisk
+          ref: ${{ env.STAGING_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+      - run: uv sync --locked --python 3.12 --no-default-groups --group test --group dev
+      - name: Native pre-commit checks
+        run: |
+          test "$(git rev-parse HEAD)" = "$STAGING_SHA"
+          git diff --check "$BASE_SHA"..HEAD
+          uv run --no-sync pre-commit run --all-files
+          git diff --exit-code
+      - name: Build distribution
+        run: uv build
