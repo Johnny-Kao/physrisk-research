@@ -90,7 +90,7 @@ jobs:
               assert isinstance(r,HazardEventDataResponse)
               return ('event',r.intensities.tolist(),r.return_periods.tolist(),r.units,r.path)
           
-          def execute(requests, mode, cascade=False, interpolated=False):
+          def execute(requests, mode, cascade=False, interpolated=False, api=False):
               store=dataset(cascade)
               model=ZarrHazardModel(resource_selector=Selector(cascade),store=store,
                 scenario_year_resolver=InterpolatedYearResolver() if interpolated else resolve_exact_year)
@@ -145,6 +145,19 @@ jobs:
                           result.update(await native(mask,lons[shift],lats[shift],indicator,resource,weights,buffer))
                       return result
                   provider.get_scenarios_and_years=planned
+              if api:
+                  from physrisk.api.v1.hazard_data import HazardDataRequest as ApiRequest, HazardDataRequestItem
+                  from physrisk.requests import _get_hazard_data
+                  by_pair=collections.defaultdict(list)
+                  for r in requests:
+                      by_pair[(r.scenario,r.year)].append(r)
+                  items=[HazardDataRequestItem(request_item_id=str(i),hazard_type='RiverineInundation',
+                      indicator_id='flood_depth',scenario=s,year=y,longitudes=[r.longitude for r in group],
+                      latitudes=[r.latitude for r in group]) for i,((s,y),group) in enumerate(by_pair.items())]
+                  response=_get_hazard_data(ApiRequest(items=items,interpolate_years=interpolated),model).model_dump()
+                  metrics['chunk_gets']=sum(store.chunk_gets.values())
+                  metrics['unique_chunks']=len(store.chunk_gets)
+                  return response,dict(metrics)
               if mode=='naive':
                   output={}
                   by_pair=collections.defaultdict(list)
@@ -196,6 +209,24 @@ jobs:
           candidate,c=execute(reqs,'planned',interpolated=True)
           assert candidate==baseline and c.get('guard_fallback',0)>0
           print(json.dumps({'case':'interpolation_fallback','baseline_metrics':b,'planned_metrics':c,'exact':True}),flush=True)
+          # Actual public hazard-data API supports per-item coordinates/scenarios/years.
+          # Equal request count, two physical layouts distinguish sparse coordinates
+          # from sparse physical chunks; this is an I/O bound, not a runtime benchmark.
+          for name, clustered in [('api_clustered',True),('api_interleaved',False)]:
+              reqs=make([((x+0.5,64-y-0.5),pairs[(y//32)*2+x//32 if clustered else (x+y)%4])
+                         for y in range(64) for x in range(64)])
+              # API flattens requests by item, so preserve that input order in demand mapping.
+              reqs.sort(key=lambda r:(r.scenario,r.year))
+              baseline,b=execute(reqs,'baseline',api=True,interpolated=True)
+              candidate,c=execute(reqs,'planned',api=True,interpolated=True)
+              assert candidate==baseline, name
+              assert b['coordinate_visits']==16384 and c['coordinate_visits']==4096, (b,c)
+              assert b['source_calls']==c['source_calls']==4
+              if clustered:
+                  assert c['unique_chunks']==64 and b['unique_chunks']==256,(b,c)
+              else:
+                  assert c['unique_chunks']==b['unique_chunks']==256,(b,c)
+              print(json.dumps({'case':name,'requests':len(reqs),'baseline':b,'planned':c,'api_exact':True}),flush=True)
           print('SPARSE_PLAN_DECISION_PASS',flush=True)
           
           PY
