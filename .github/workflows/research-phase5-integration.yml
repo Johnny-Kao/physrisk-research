@@ -1,0 +1,43 @@
+name: Research — Phase 5 integrated execution
+on:
+  push:
+    branches: [research/spatial-sampling-plan-20261231]
+    paths: [research_phase5_integration.py, research_typed_execution.py, .github/workflows/research-phase5-integration.yml]
+permissions:
+  contents: read
+env:
+  OPENBLAS_NUM_THREADS: "1"
+  OMP_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"
+jobs:
+  integrated:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          persist-credentials: false
+          path: research
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          repository: os-climate/physrisk
+          ref: dda6a46f1ea17c6fd5f820b5e6560a14b8826393
+          persist-credentials: false
+          path: upstream
+      - uses: astral-sh/setup-uv@v7
+      - name: Exact baseline
+        working-directory: upstream
+        run: |
+          test "$(git rev-parse HEAD)" = dda6a46f1ea17c6fd5f820b5e6560a14b8826393
+          uv sync --locked --python 3.12 --no-default-groups --group test
+          cp ../research/research_spatial_{sampling,provider,sparse,general}.py .
+          cp ../research/research_typed_execution.py ../research/research_phase5_integration.py .
+      - name: Native kernel and projected contract parity
+        working-directory: upstream
+        run: uv run --no-sync python -u research_phase5_integration.py --n 128 --chunk 64
+      - name: Prior typed oracle
+        working-directory: upstream
+        run: uv run --no-sync python -u research_typed_execution.py --mode verify --n 128 --chunk 64
+      - name: Equal output integrated benchmark
+        working-directory: upstream
+        run: uv run --no-sync python -u research_phase5_integration.py --benchmark --n 1024 --chunk 128

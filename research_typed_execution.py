@@ -62,7 +62,7 @@ def eligible(curve,e,p):
               np.isfinite(curve.haz_indicator).all() and np.all(np.diff(curve.haz_indicator)>0) and
               np.isfinite(curve.cdf).all() and np.isfinite(curve.impact).all())))
 
-def execute(assets, hazard, selector, scenarios, years, mode, chunk):
+def execute(assets, hazard, selector, scenarios, years, mode, chunk, *, download=_download_data_consolidated):
     if mode=="details":
         return calculate_impacts(assets,hazard,selector,scenarios=scenarios,years=years),Counter()
     native_only=mode.startswith("native_")
@@ -71,7 +71,7 @@ def execute(assets, hazard, selector, scenarios, years, mode, chunk):
     for asset in assets:
         for model in selector.vuln_models_for(asset):
             model_assets[model].append(asset)
-    requests,responses=_download_data_consolidated(hazard,model_assets,scenarios,years)
+    requests,responses=download(hazard,model_assets,scenarios,years)
     results={}; pending=[]; stats=Counter()
     def put(slot,idx,model,data,bins,prob=None,value=None):
         path=tuple(d.path for d in data)
@@ -127,7 +127,7 @@ def execute(assets, hazard, selector, scenarios, years, mode, chunk):
                                 continue
                         # Flush before executing arbitrary model code to preserve evaluation boundary.
                         flush()
-                        v=model.get_impact(asset,data)
+                        v=(model.get_impact_details(asset,data)[0] if isinstance(model,VulnerabilityModelAcuteBase) else model.get_impact(asset,data))
                         slot[idx]=mean_result(v) if mode=="mean" else v
                         stats["fallback"]+=1
                     except Exception:
