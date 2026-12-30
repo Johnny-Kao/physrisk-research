@@ -223,6 +223,10 @@ def main():
     assert not report("BASELINE_mixed_buffer_and_geometry",base,expected)
     base_reverse=native(items[::-1])[::-1]
     assert not report("BASELINE_reversed",base_reverse,expected)
+    order=[2,0,1,3,4]
+    base_buffer_first=native([items[i] for i in order])[np.argsort(order)]
+    assert not report("BASELINE_buffer_first",base_buffer_first,expected)
+    assert not equal(base_buffer_first,base)
     candidate_A("A_mixed_geometry",items,expected)
     b,m=B(items)
     assert report("B_mixed_geometry",b,expected)
@@ -272,13 +276,16 @@ def main():
             q=xy(x+2.5,y+2.5)
             sparse.append(Spec(f"p{i}_{j}",q,source=source))
             expected_sparse.append(pair(100*(y+2)+(x+2)+10000*k))
-            sparse.append(Spec(f"a{i}_{j}",q,source=source,geometry=rect(x+1.25,y+1.25,x+4.75,y+4.75)))
-            expected_sparse.append(pair(100*(y+4)+(x+4)+10000*k))
+            sparse.append(Spec(f"a{i}_{j}",q,source=source,geometry=rect(x+1.25,y+1.25,x+3.75,y+3.75)))
+            expected_sparse.append(pair(100*(y+3)+(x+3)+10000*k))
     expected_sparse=np.array(expected_sparse)
     a,am=A(sparse,cartesian=True)
     fair,af=A(sparse,cartesian=False)
     b,bm=B(sparse)
-    assert equal(a,expected_sparse) and equal(fair,expected_sparse) and equal(b,expected_sparse)
+    for label,actual in [("A_cartesian",a),("A_exact",fair),("B",b)]:
+        for i,(got,want) in enumerate(zip(actual,expected_sparse)):
+            if not equal(got,want):
+                raise AssertionError((label,sparse[i].name,got.tolist(),want.tolist()))
     print("SPARSE same outputs",json.dumps({"A_cartesian":am,"A_exact":af,"B":bm}))
     assert bm["chunk_gets"]==af["chunk_gets"]<am["chunk_gets"]
     assert bm["unique_scalar_dependencies"]<bm["scalar_dependencies"]
