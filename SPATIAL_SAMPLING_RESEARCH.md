@@ -106,3 +106,85 @@ Do not change default fallback, spatial/temporal order or model buffer defaults
 without explicit scientific/maintainer decision. Arbitrary CRS, global wrapping,
 non-floor area interpolation and representative real data remain untested.
 No Staging or Upstream changes.
+
+## Phase 3 — sparse request-local ownership and shared reads, verified 2026-12-31 JST
+
+Tested commit: ca1a80f46922a0c7c1ca376d9036242e890f7c84
+GitHub Actions: https://github.com/Johnny-Kao/physrisk-research/actions/runs/52850459368 (success).
+Phase 1, Phase 2, Phase 3 correctness and benchmark all passed. Pinned upstream
+dda6a46f1ea17c6fd5f820b5e6560a14b8826393 unchanged.
+
+Research-only SparseModel/SparseProvider retain native model grouping, use the
+native scenario/year resolver and centroid bounds checks, and compile actual
+(sample, requested-pair) incidence into explicit claims with resource path,
+concrete input paths and weights. Each concrete path is read once per
+compatible batch, with only its claimed sampling specs. A_sparse and B_sparse
+use the exact same claim/dependency compiler; A uses native geometry-list
+sampling, B uses distinct logical spatial reducers and a union of raw cells.
+No production defaults changed. Weighted temporal reduction and response
+conversion are research copies of native behavior scoped to each logical
+request, not a wholesale production implementation.
+
+### Correctness and newly discovered batch dependence
+
+- Eleven mixed requests, eight independently claimed, three unclaimed.
+  A_sparse and B_sparse exactly match research singleton results (including
+  units, return periods, path templates, failure reasons); tested reversed
+  ordering and selected sub-batch. B_sparse also matches native point-only
+  singleton controls. Phase-2 legacy ownership differs for six of eleven:
+  three recover a valid source and three change failure reason from out of
+  bounds to no data available (singleton convention). Concrete path and
+  weights recorded in CI claim trace. Missing data in claimed resource remains
+  native acute zero, not fallback. Missing source, incompatible interpolation
+  units and inconsistent point coverage raise the same error type/message.
+- Five exact/interpolated/extrapolated requests share two concrete input
+  arrays; B_sparse reads each once and matches the singleton oracle.
+- New counterexample, native extrapolation monotonicity guard: 2030 and 2050
+  curves at location A [1,11], [4,5], both increasing; location B [5,2],
+  [7,1], both decreasing. For 2060, native singleton A gives [5.5,5.5]
+  (monotonic correction), whereas native A in the same batch as B gives
+  [5.5,2]. B_sparse restores [5.5,5.5] without changing B [8,0.5].
+  This is independent of geometry, buffer and fallback. Native guard uses
+  np.all across all rows; the per-request candidate scopes it to each row.
+  This behavior change requires separate scientific/maintainer agreement.
+
+### Matched benchmark (real Zarr MemoryStore, no cloud/S3 network)
+
+Fresh process per trial, 3 trials per workload/mode, interleaved deterministic
+order; initialization excluded from CPU/wall timing, but peak RSS includes
+process/import initialization. Scientific response fingerprints identical
+(values rounded to 5 decimals, indices, units and path template included).
+A_sparse is a same-source-demand comparator on supported in-bounds floor data,
+not yet a generally corrected A. pair_local is Phase-2 B grouped by
+scenario/year, valid on these fixtures. Full individual measurements in CI.
+
+| Workload | Mode | Concrete reads | Chunk GETs | CPU ms median | Wall ms median | Peak RSS MiB median |
+|---|---|---:|---:|---:|---:|---:|
+| 512 sparse mixed point/polygon | pair_local | 12 | 384 | 188.9 | 182.2 | 157.1 |
+| 512 sparse mixed point/polygon | A_sparse | 4 | 128 | 261.4 | 223.9 | 157.1 |
+| 512 sparse mixed point/polygon | B_sparse | 4 | 128 | 66.5 | 64.7 | 157.1 |
+| 384 dense points | pair_local | 8 | 512 | 136.2 | 130.3 | 156.8 |
+| 384 dense points | A_sparse | 4 | 256 | 213.6 | 183.1 | 156.8 |
+| 384 dense points | B_sparse | 4 | 256 | 68.9 | 66.3 | 157.2 |
+
+B_sparse reduces GETs 66.7% / 50% versus pair_local, but **none** versus
+A_sparse with identical dependency plans. CPU 2.84x / 1.98x versus pair_local,
+3.93x / 3.10x versus A_sparse. Timings are small workload, one runner,
+in-memory; not validated on representative large arrays or network latency.
+RSS has no meaningful improvement within these small-run observations.
+The geometry-list implementation is a comparator, not the maintainer's
+finished code. Do not ascribe the difference entirely to an architecture;
+common source planning is independently responsible for GET savings.
+
+### Decision / next gate
+
+REVISE / research GO: request-local ownership and row-local temporal reduction
+are a viable candidate but change deliberate legacy ownership and observable
+failure classification. Cross-resource inconsistent unit policy under
+request-local ownership, geometry coverage/mosaic, broader non-floor area
+interpolation, global/CRS behavior, bounded source/plan memory and chronic
+response contracts are not proven. The B area helper is still limited to
+regional 2x64x64 fixtures. Next gate: generalize physical selection safely,
+add mixed-source/units, CRS, bounds and request-level scientific policy
+regression tests; then run representative scale and memory budget experiments.
+No Staging, Upstream, or visibility changes.
