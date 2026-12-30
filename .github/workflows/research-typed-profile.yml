@@ -1,0 +1,50 @@
+name: "Research — typed execution causal profile"
+on:
+  push:
+    branches: [research/typed-execution-20261231]
+    paths: ['.github/workflows/research-typed-profile.yml']
+permissions:
+  contents: read
+env:
+  OPENBLAS_NUM_THREADS: "1"
+  OMP_NUM_THREADS: "1"
+jobs:
+  profile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          persist-credentials: false
+          path: research
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          repository: os-climate/physrisk
+          ref: a3942eed6b20147cf00b39d0b44f5f75006894b2
+          persist-credentials: false
+          path: upstream
+      - uses: astral-sh/setup-uv@v7
+      - name: Locked baseline
+        working-directory: upstream
+        run: |
+          test "$(git rev-parse HEAD)" = a3942eed6b20147cf00b39d0b44f5f75006894b2
+          uv sync --locked --python 3.12 --no-default-groups --group test
+      - name: Attribute native and projected hot paths, not timing benchmark
+        working-directory: upstream
+        run: |
+          uv run --no-sync python - <<'PY'
+          import sys, cProfile, pstats, logging
+          sys.path.insert(0,"../research")
+          import research_typed_execution as r
+          logging.disable(logging.CRITICAL)
+          for mode in ("native_distribution","distribution","mean"):
+              p=cProfile.Profile()
+              p.enable()
+              _, report=r.run(512,mode,128)
+              p.disable()
+              print("PROFILE",mode,flush=True)
+              s=pstats.Stats(p).strip_dirs()
+              s.sort_stats("cumulative").print_stats(28)
+              s.sort_stats("tottime").print_stats(20)
+              s.sort_stats("cumulative").print_stats("select|prepare|prob_matrix_for_indicator_bins|weights|_download_data|put|flush|get_probability_bins")
+          PY
