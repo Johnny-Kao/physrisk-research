@@ -1,0 +1,200 @@
+name: Research — sparse hazard dependency planning
+on:
+  push:
+    branches: [research/sparse-hazard-read-20261231]
+    paths: [.github/workflows/gc-sparse-hazard-read.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  decision:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          repository: os-climate/physrisk
+          ref: a3942eed6b20147cf00b39d0b44f5f75006894b2
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+      - name: Exact baseline
+        run: |
+          test "$(git rev-parse HEAD)" = a3942eed6b20147cf00b39d0b44f5f75006894b2
+          uv sync --locked --python 3.12 --no-default-groups --group test
+      - name: Native Zarr dependency plan and cascade controls
+        run: |
+          cat > research_sparse_hazard_read.py <<'PY'
+          import collections
+          import json
+          import re
+          import numpy as np
+          import zarr
+          from physrisk.api.v1.hazard_data import HazardResource, ScenarioYears
+          from physrisk.data.pregenerated_hazard_model import ZarrHazardModel
+          from physrisk.data.scenario_year_resolution import ScenarioYear, resolve_exact_year, InterpolatedYearResolver
+          from physrisk.kernel.hazard_model import HazardDataRequest, HazardEventDataResponse, HazardDataFailedResponse
+          from physrisk.kernel.hazards import RiverineInundation
+          from tests.data.test_hazard_model_store import create_test_array
+          
+          # Native Zarr I/O; count actual chunk GETs, source reads and sampled coordinates,
+          # not wall time on shared runners. Datasets use identical raster geometry.
+          class CountingStore(zarr.storage.MemoryStore):
+              def __init__(self):
+                  super().__init__()
+                  self.chunk_gets = collections.Counter()
+              async def get(self, key, *args, **kwargs):
+                  if re.search(r"/\d+\.\d+\.\d+$", key):
+                      self.chunk_gets[key] += 1
+                  return await super().get(key, *args, **kwargs)
+          
+          pairs=[('ssp245',2030),('ssp245',2050),('ssp585',2030),('ssp585',2050)]
+          locs=[(x+0.5,64-y-0.5) for y in range(0,64,8) for x in range(0,64,8)]
+          class Selector:
+              def __init__(self, cascade):
+                  self.cascade=cascade
+              def hazard_indicators(self):
+                  return {RiverineInundation:['flood_depth']}
+              def get_resources(self, hazard_type, indicator_id, hint=None):
+                  def resource(prefix, scenarios):
+                      return HazardResource(hazard_type=hazard_type.__name__,indicator_id=indicator_id,
+                          path=prefix+'/{scenario}_{year}',scenarios=[
+                              ScenarioYears(id=s,years=[2030,2050]) for s in scenarios
+                          ],units='m',indicator_model_gcm='',display_name='',description='')
+                  return ([resource('preferred',['ssp245']),resource('fallback',['ssp245','ssp585'])]
+                          if self.cascade else [resource('full',['ssp245','ssp585'])])
+          
+          def dataset(cascade):
+              store=CountingStore()
+              root=zarr.open_group(store=store, mode='w', zarr_format=2)
+              for prefix in (['preferred','fallback'] if cascade else ['full']):
+                  for i,(scenario,year) in enumerate(pairs):
+                      if prefix=='preferred' and scenario!='ssp245':
+                          continue
+                      z=create_test_array(root,f'{prefix}/{scenario}_{year}',shape=(2,64,64),chunks=(2,8,8))
+                      z.attrs.update({'transform_mat3x3':[1.,0.,0.,0.,-1.,64.,0.,0.,1.],
+                                      'index_values':[10.,100.],'crs':'epsg:4326','units':'m'})
+                      # Distinct values by resource, scenario, year and coordinate.
+                      shift=(50 if prefix=='fallback' else 0)+10*(i+1)
+                      grid=np.arange(64*64,dtype=np.float32).reshape(64,64)/4096
+                      z[:]=np.stack([shift+grid,shift+grid+1])
+              store.chunk_gets.clear()
+              return store
+          
+          def signature(r):
+              if isinstance(r,HazardDataFailedResponse):
+                  return ('failed',r.reason,str(r.error))
+              assert isinstance(r,HazardEventDataResponse)
+              return ('event',r.intensities.tolist(),r.return_periods.tolist(),r.units,r.path)
+          
+          def execute(requests, mode, cascade=False, interpolated=False):
+              store=dataset(cascade)
+              model=ZarrHazardModel(resource_selector=Selector(cascade),store=store,
+                scenario_year_resolver=InterpolatedYearResolver() if interpolated else resolve_exact_year)
+              provider=model.hazard_data_providers[RiverineInundation]
+              metrics=collections.Counter()
+              read=provider.get_single_item
+              async def measured_read(source,latitudes,longitudes,buffer,path):
+                  metrics['source_calls']+=1
+                  metrics['coordinate_visits']+=len(latitudes)
+                  return await read(source,latitudes,longitudes,buffer,path)
+              provider.get_single_item=measured_read
+              if mode=='planned':
+                  # Research-only interception after native cascade ownership is decided.
+                  # No modification to resource resolver or claims. Exact one-source inputs
+                  # only; interpolations and source sharing across different masks fall back.
+                  coord_index={}
+                  demand=collections.defaultdict(set)
+                  for r in requests:
+                      p=(r.latitude,r.longitude,r.buffer)
+                      idx=coord_index.setdefault(p,len(coord_index))
+                      demand[ScenarioYear(r.scenario,-1 if r.scenario=='historical' else r.year)].add(idx)
+                  native=provider.get_scenarios_and_years
+                  async def planned(coverage, lons, lats, indicator, resource, weighted, buffer):
+                      if any(len(w.weights)!=1 or w.weights[0][1]!=1.0 for w in weighted.values()):
+                          metrics['guard_fallback']+=1
+                          return await native(coverage,lons,lats,indicator,resource,weighted,buffer)
+                      groups={}
+                      sources={}
+                      for key,w in weighted.items():
+                          if key not in demand:
+                              continue
+                          mask=np.zeros(len(coverage),dtype=bool)
+                          mask[list(demand[key])]=True
+                          mask &= coverage
+                          # If this resource serves a requested pair but none of its requested
+                          # locations, keep native coverage to preserve result-key existence,
+                          # units checks, and downstream failure reasons.
+                          if not mask.any():
+                              mask=coverage.copy()
+                          packed=mask.tobytes()
+                          source=w.weights[0][0]
+                          if source in sources and sources[source]!=packed:
+                              metrics['guard_fallback']+=1
+                              return await native(coverage,lons,lats,indicator,resource,weighted,buffer)
+                          sources[source]=packed
+                          if packed not in groups:
+                              groups[packed]=(mask,{})
+                          groups[packed][1][key]=w
+                      result={}
+                      for mask,weights in groups.values():
+                          shift=mask[coverage]
+                          result.update(await native(mask,lons[shift],lats[shift],indicator,resource,weights,buffer))
+                      return result
+                  provider.get_scenarios_and_years=planned
+              if mode=='naive':
+                  output={}
+                  by_pair=collections.defaultdict(list)
+                  for r in requests:
+                      by_pair[(r.scenario,r.year)].append(r)
+                  for group in by_pair.values():
+                      output.update(model.get_hazard_data(group))
+              else:
+                  output=model.get_hazard_data(requests)
+              metrics['chunk_gets']=sum(store.chunk_gets.values())
+              metrics['unique_chunks']=len(store.chunk_gets)
+              return [signature(output[r]) for r in requests],dict(metrics)
+          
+          def make(items):
+              return [HazardDataRequest(RiverineInundation,lon,lat,indicator_id='flood_depth',
+                      scenario=s,year=y) for (lon,lat),(s,y) in items]
+          cases={
+           'sparse_diagonal':make([(p,pairs[0 if i%2==0 else 3]) for i,p in enumerate(locs)]),
+           'two_full_pairs':make([(p,k) for p in locs for k in [pairs[0],pairs[3]]]),
+           'four_sparse_pairs':make([(p,pairs[i%4]) for i,p in enumerate(locs)]),
+           'dense_control':make([(p,k) for p in locs for k in pairs]),
+           'same_chunk_control':make([((0.5+i/16,63.5),pairs[0 if i%2==0 else 3]) for i in range(8)]),
+          }
+          for name,reqs in cases.items():
+              baseline,b=execute(reqs,'baseline')
+              candidate,c=execute(reqs,'planned')
+              assert candidate==baseline, (name,'different outputs')
+              assert all(x[0]=='event' for x in baseline), (name,'unexpected fail')
+              assert b['chunk_gets']>0 and c['chunk_gets']>0, 'chunk counters not exercised'
+              print(json.dumps({'case':name,'requests':len(reqs),'baseline':b,'planned':c,'exact':True}),flush=True)
+              if name=='sparse_diagonal':
+                  assert b['coordinate_visits']==256 and c['coordinate_visits']==64, (b,c)
+                  assert b['source_calls']==4 and c['source_calls']==2
+                  assert c['unique_chunks']<b['unique_chunks']
+              if name=='dense_control':
+                  assert b['coordinate_visits']==c['coordinate_visits']
+                  assert b['source_calls']==c['source_calls']
+          # Counterexample: preferred resource can claim coordinates even for missing pairs.
+          # Splitting by pair changes this deliberate existing cascade contract (#575).
+          reqs=make([(locs[0],pairs[0]),(locs[1],pairs[3])])
+          baseline,b=execute(reqs,'baseline',cascade=True)
+          candidate,c=execute(reqs,'planned',cascade=True)
+          naive,n=execute(reqs,'naive',cascade=True)
+          assert candidate==baseline and baseline[1][0]=='failed' and naive[1][0]=='event', (baseline,candidate,naive)
+          print(json.dumps({'case':'cascade_negative_control','baseline':baseline,'planned':candidate,'naive':naive,'baseline_metrics':b,'planned_metrics':c}),flush=True)
+          # Interpolation changes scientific semantics; do not prematurely optimize.
+          reqs=make([(locs[0],('ssp245',2040)),(locs[1],('ssp585',2040))])
+          baseline,b=execute(reqs,'baseline',interpolated=True)
+          candidate,c=execute(reqs,'planned',interpolated=True)
+          assert candidate==baseline and c.get('guard_fallback',0)>0
+          print(json.dumps({'case':'interpolation_fallback','baseline_metrics':b,'planned_metrics':c,'exact':True}),flush=True)
+          print('SPARSE_PLAN_DECISION_PASS',flush=True)
+          
+          PY
+          uv run --no-sync python research_sparse_hazard_read.py
+      - name: Existing native retrieval regression
+        run: uv run --no-sync pytest -q tests/data/test_data_retrieval.py tests/data/test_zarr_reader.py -m 'not live_data'
