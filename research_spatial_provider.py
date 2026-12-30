@@ -69,7 +69,7 @@ class ResearchProvider(CascadingHazardDataProvider):
                 concrete_path,[s.shape() for s in specs],self._interpolation)
             return source_scenario_year,values,None,indices,units
         values,logical,unique,indices,units,bounds=await self._reader._async(
-            plan_source(self._reader,concrete_path,specs,with_metadata=True))
+            getattr(self,"sampling_executor",plan_source)(self._reader,concrete_path,specs,with_metadata=True))
         self.trace.append((concrete_path,len(specs),logical,unique))
         return source_scenario_year,np.array([values[s.name] for s in specs]),bounds,indices,units
 

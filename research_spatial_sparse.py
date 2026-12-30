@@ -118,7 +118,7 @@ class SparseProvider(CascadingHazardDataProvider):
                 # corrected general geometry implementation.
                 return path,{i:vals[j] for j,i in enumerate(ids)},np.asarray(indices),units,None,None
             vals,n,u,indices,units,bounds=await self._reader._async(
-                plan_source(self._reader,path,group,with_metadata=True))
+                getattr(self,"sampling_executor",plan_source)(self._reader,path,group,with_metadata=True))
             if not np.all(bounds):
                 raise ValueError("inconsistent geographic coverage across scenario/year sources")
             return path,{i:vals[specs[i].name] for i in ids},indices,units,n,u
