@@ -39,9 +39,13 @@ jobs:
           # Native Zarr I/O; count actual chunk GETs, source reads and sampled coordinates,
           # not wall time on shared runners. Datasets use identical raster geometry.
           class CountingStore(zarr.storage.MemoryStore):
-              def __init__(self):
-                  super().__init__()
+              def __init__(self,*args,**kwargs):
+                  super().__init__(*args,**kwargs)
                   self.chunk_gets = collections.Counter()
+              def with_read_only(self, read_only=False):
+                  clone=super().with_read_only(read_only)
+                  clone.chunk_gets=self.chunk_gets
+                  return clone
               async def get(self, key, *args, **kwargs):
                   if re.search(r"/\d+\.\d+\.\d+$", key):
                       self.chunk_gets[key] += 1
