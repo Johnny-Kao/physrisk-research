@@ -1,0 +1,60 @@
+name: T3 — fixture side-effect attribution
+on:
+  push:
+    branches: [research/batch-contract-20261230]
+    paths: [.github/workflows/t3-mixed-buffer-fixture.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  STAGING_SHA: 740a0e9d59a7fdc3c89598acfa7b3227383e9d6f
+  BASE_SHA: ea87d35edbc520c645c1cb292169e2c1aa95a9b7
+  CACHE_PATH: tests/test_data/inputs/test_api_hazard_model#hazard_cache.json
+jobs:
+  attribution:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          repository: Johnny-Kao/physrisk
+          ref: ${{ env.STAGING_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+      - run: uv sync --locked --python 3.12 --no-default-groups --group test
+      - name: Reproduce pre-existing fixture rewrite on exact upstream
+        run: |
+          git checkout --detach "$BASE_SHA"
+          test "$(git rev-parse HEAD)" = "$BASE_SHA"
+          uv run --no-sync pytest -q tests/hazard_models/test_api_hazard_model.py::test_jba_hazard_model
+          python3 - <<'PY'
+          import os, pathlib, subprocess
+          path = os.environ["CACHE_PATH"]
+          changed = subprocess.check_output(["git", "diff", "--name-only"], text=True).splitlines()
+          assert changed == [path], changed
+          before = subprocess.check_output(["git", "show", "HEAD:" + path])
+          after = pathlib.Path(path).read_bytes()
+          assert before == after + b"\n", (len(before), len(after))
+          print("BASELINE_CONFIRMED: original upstream cache test removes only final newline.")
+          PY
+          git restore -- "$CACHE_PATH"
+          git diff --exit-code
+      - name: Exact staging focused regression and fixture check
+        run: |
+          git checkout --detach "$STAGING_SHA"
+          test "$(git rev-parse HEAD)" = "$STAGING_SHA"
+          uv run --no-sync pytest -q tests/data/test_data_retrieval.py tests/data/test_zarr_reader.py tests/hazard_models/test_api_hazard_model.py::test_jba_hazard_model -m 'not live_data'
+          python3 - <<'PY'
+          import os, pathlib, subprocess
+          path = os.environ["CACHE_PATH"]
+          changed = subprocess.check_output(["git", "diff", "--name-only"], text=True).splitlines()
+          assert changed == [path], changed
+          before = subprocess.check_output(["git", "show", "HEAD:" + path])
+          after = pathlib.Path(path).read_bytes()
+          assert before == after + b"\n", (len(before), len(after))
+          print("STAGING_MATCHES_BASELINE: only the same fixture final newline was removed.")
+          PY
+          git restore -- "$CACHE_PATH"
+          git diff --exit-code
+          git diff --check "$BASE_SHA"..HEAD
