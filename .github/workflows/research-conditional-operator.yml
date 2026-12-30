@@ -1,0 +1,63 @@
+name: "Research — conditional probability operator"
+on:
+  push:
+    branches: [research/conditional-operator-20261231]
+    paths: ['research_conditional_operator.py', '.github/workflows/research-conditional-operator.yml']
+permissions:
+  contents: read
+env:
+  OPENBLAS_NUM_THREADS: "1"
+  OMP_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"
+jobs:
+  operator:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - case: verify
+            bins: 12
+            impact: 12
+          - case: bench
+            bins: 12
+            impact: 12
+          - case: bench
+            bins: 64
+            impact: 64
+          - case: bench
+            bins: 128
+            impact: 256
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          persist-credentials: false
+          path: research
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          repository: os-climate/physrisk
+          ref: a3942eed6b20147cf00b39d0b44f5f75006894b2
+          persist-credentials: false
+          path: upstream
+      - uses: astral-sh/setup-uv@v7
+      - name: Verify baseline and locked environment
+        working-directory: upstream
+        run: |
+          test "$(git rev-parse HEAD)" = a3942eed6b20147cf00b39d0b44f5f75006894b2
+          uv sync --locked --python 3.12 --no-default-groups --group test
+      - name: Numerical equivalence and native regression
+        if: matrix.case == 'verify'
+        working-directory: upstream
+        run: |
+          uv run --no-sync python ../research/research_conditional_operator.py --mode verify
+          uv run --no-sync pytest -q tests/vulnerability_models/test_config_based_uncertainty.py tests/vulnerability_models/test_config_based_vuln_model_param.py tests/vulnerability_models/test_config_based_vulnerability.py
+      - name: Independent processes, identical inputs and bounded batches
+        if: matrix.case == 'bench'
+        working-directory: upstream
+        run: |
+          for chunk in 64 256; do
+            for mode in native project; do
+              uv run --no-sync python ../research/research_conditional_operator.py --mode "$mode" --rows 32768 --bins ${{ matrix.bins }} --impact ${{ matrix.impact }} --chunk "$chunk"
+            done
+          done
