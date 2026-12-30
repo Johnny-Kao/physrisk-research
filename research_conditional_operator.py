@@ -49,8 +49,6 @@ def make_curve(pillars, impact_bins, seed):
     return CDFBasedVulnerabilityFunction("m/s", x, y, cdf, kind="cdf")
 
 def verify():
-    from tests.vulnerability_models.test_config_based_uncertainty import test_vuln_uncertainty
-    test_vuln_uncertainty()
     rng = np.random.default_rng(91)
     maxerr = 0.
     count = 0
@@ -89,7 +87,8 @@ def verify():
         response = HazardEventDataResponse(rp,vals,units="m/s",path=f"synthetic/{s}")
         actual, vul, event = model.get_impact_details(asset,[response])
         got = project(curve, np.asarray(vul.intensity_bins)[None,:], event.prob[None,:])[0]
-        np.testing.assert_allclose(got, actual.prob, rtol=1e-11, atol=2e-14)
+        np.testing.assert_allclose(got, actual.probabilities, rtol=1e-11, atol=2e-14)
+        assert actual.path == [response.path]
         count += 1
     print("DIFFERENTIAL",json.dumps(dict(rows=count,max_abs_error=maxerr,native_model_cases=12,nonfinite_fallback=3)))
 
