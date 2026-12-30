@@ -1,0 +1,63 @@
+name: "Research — bound plan and scheduling"
+on:
+  push:
+    branches: [research/compiled-execution-20261231]
+    paths: ['research_bound_execution.py', '.github/workflows/research-bound-execution.yml']
+permissions:
+  contents: read
+env:
+  OPENBLAS_NUM_THREADS: "1"
+  OMP_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"
+jobs:
+  experiment:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - case: verify
+            n: 128
+            chunk: 64
+            archetypes: shared
+          - case: verify
+            n: 128
+            chunk: 1
+            archetypes: unique
+          - case: bench
+            n: 2048
+            chunk: 256
+            archetypes: shared
+          - case: bench
+            n: 2048
+            chunk: 256
+            archetypes: unique
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          persist-credentials: false
+          path: research
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          repository: os-climate/physrisk
+          ref: a3942eed6b20147cf00b39d0b44f5f75006894b2
+          persist-credentials: false
+          path: upstream
+      - uses: astral-sh/setup-uv@v7
+      - name: Locked baseline
+        working-directory: upstream
+        run: |
+          test "$(git rev-parse HEAD)" = a3942eed6b20147cf00b39d0b44f5f75006894b2
+          uv sync --locked --python 3.12 --no-default-groups --group test
+      - name: Native differential plus dynamic SOP and frozen binding counterexample
+        if: matrix.case == 'verify'
+        working-directory: upstream
+        run: uv run --no-sync python ../research/research_bound_execution.py --mode verify --n ${{ matrix.n }} --chunk ${{ matrix.chunk }} --archetypes ${{ matrix.archetypes }}
+      - name: Equal mean outputs, compare binding and scheduling separately
+        if: matrix.case == 'bench'
+        working-directory: upstream
+        run: |
+          for mode in native_mean compiled_mean bound_mean scheduled_mean; do
+            uv run --no-sync python ../research/research_bound_execution.py --mode "$mode" --n ${{ matrix.n }} --chunk ${{ matrix.chunk }} --archetypes ${{ matrix.archetypes }}
+          done
