@@ -2,7 +2,7 @@ name: Research — spatial sampling contract
 on:
   push:
     branches: [research/spatial-sampling-plan-20261231]
-    paths: [research_spatial_sampling.py, .github/workflows/research-spatial-sampling.yml]
+    paths: [research_spatial_sampling.py, research_spatial_provider.py, .github/workflows/research-spatial-sampling.yml]
   workflow_dispatch:
 permissions:
   contents: read
@@ -32,3 +32,8 @@ jobs:
         run: |
           cp ../research/research_spatial_sampling.py ./research_spatial_sampling.py
           uv run --no-sync python -u research_spatial_sampling.py
+      - name: Native provider integration and scientific contracts
+        working-directory: upstream
+        run: |
+          cp ../research/research_spatial_provider.py ./research_spatial_provider.py
+          uv run --no-sync python -u research_spatial_provider.py

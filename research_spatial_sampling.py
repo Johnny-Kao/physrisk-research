@@ -135,19 +135,23 @@ def area_cells(z,shape):
             cells=np.array([[x],[y]])
     return cells
 
-async def plan_source(reader,path,specs):
+async def plan_source(reader,path,specs,*,with_metadata=False):
     z=await reader._get_array(path)
     indices,_=reader.get_index_values(z)
     n=len(indices)
-    assert list(indices)==[10.,100.] and z.attrs["units"]=="m"
+    if not with_metadata:
+        assert list(indices)==[10.,100.] and z.attrs["units"]=="m"
+    point_bounds=[]
     reads=[]
     reductions=[]
     for s in specs:
         if s.is_point:
             coords,bounds,selection=reader._curves_selection(z,n,[s.point.x],[s.point.y],s.interpolation)
+            point_bounds.append(bool(bounds[0]))
             def reduce(data,coords=coords,bounds=bounds,mode=s.interpolation):
                 return reader._curves_from_data(data,coords,bounds,n,mode)[0]
         else:
+            point_bounds.append(True)  # geometry coverage ownership remains a separate provider policy
             assert s.interpolation=="floor","area interpolation needs separate scientific validation"
             coords=area_cells(z,s.shape())
             selection=reader._floor_selection(z.shape,coords,n)
@@ -172,6 +176,8 @@ async def plan_source(reader,path,specs):
         end=start+len(cells)
         results[name]=reduce(reconstructed[start:end].reshape(shape).copy())
         start=end
+    if with_metadata:
+        return results, len(logical), len(unique), np.asarray(indices), z.attrs.get("units","default"), np.asarray(point_bounds)
     return results, len(logical),len(unique)
 
 def B(specs):
