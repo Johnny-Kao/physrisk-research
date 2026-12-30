@@ -1,0 +1,93 @@
+name: "Research — batch semantic equivalence"
+on:
+  push:
+    branches: [research/batch-contract-20261230]
+    paths: [.github/workflows/gc-batch-contract.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          repository: os-climate/physrisk
+          ref: ea87d35edbc520c645c1cb292169e2c1aa95a9b7
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+      - name: Exact upstream baseline
+        run: |
+          test "$(git rev-parse HEAD)" = ea87d35edbc520c645c1cb292169e2c1aa95a9b7
+          uv sync --locked --python 3.12 --no-default-groups --group test
+      - name: Reproduce and verify minimal compatible batching
+        run: |
+          cat > research_batch_contract.py <<'PY'
+          import itertools
+          import json
+          import sys
+          import numpy as np
+          from physrisk.data.pregenerated_hazard_model import ZarrHazardModel
+          from physrisk.data.scenario_year_resolution import resolve_exact_year
+          from physrisk.kernel.hazard_model import HazardDataRequest, HazardEventDataResponse
+          from physrisk.kernel.hazards import RiverineInundation
+          from tests.data.test_data_retrieval import HazardResourceSelectorTest
+          from tests.data.test_hazard_model_store import zarr_memory_store, create_test_array
+
+          # Hypothesis: heterogeneous buffers share the first buffer in a batch.
+          # Oracle: individual native reads, with analytically distinct centre/nearby values.
+          # Falsifier: native mixed and individual reads are identical for all permutations.
+          # Fix: include buffer in the compatible batch key; preserve all native retrieval semantics.
+          store, root = zarr_memory_store()
+          arr = create_test_array(root, "test_set_europe_only", shape=(2, 12, 12), chunks=(2, 4, 4))
+          arr.attrs["transform_mat3x3"] = [0.001, 0.0, 0.0, 0.0, -0.001, 0.012, 0.0, 0.0, 1.0]
+          arr.attrs["index_values"] = [10.0, 100.0]
+          arr.attrs["crs"] = "epsg:4326"
+          arr.attrs["units"] = "m"
+          arr[:, 5, 5] = [1.0, 2.0]
+          arr[:, 5, 7] = [7.0, 9.0]
+          model = ZarrHazardModel(resource_selector=HazardResourceSelectorTest(cascade=False),
+                                  scenario_year_resolver=resolve_exact_year, store=store)
+          requests = [HazardDataRequest(RiverineInundation, 0.0055, 0.0065,
+                      indicator_id="flood_depth", scenario="ssp585", year=2050, buffer=b)
+                      for b in [None, 0, 500, 500]]
+          def value(resp):
+              assert isinstance(resp, HazardEventDataResponse), repr(resp)
+              return (resp.intensities.tolist(), resp.return_periods.tolist(), resp.units, resp.path)
+          expected = {r: value(model.get_hazard_data([r])[r]) for r in requests}
+          print("individual", [(r.buffer, expected[r]) for r in requests], flush=True)
+          assert expected[requests[0]][0] == [1.0, 2.0]
+          assert expected[requests[2]][0] == [7.0, 9.0]
+          mismatch_count = 0
+          for perm in itertools.permutations(requests):
+              actual = model.get_hazard_data(list(perm))
+              assert set(actual) == set(requests)
+              mismatches = [r.buffer for r in requests if value(actual[r]) != expected[r]]
+              mismatch_count += len(mismatches)
+              print(json.dumps({"order": [r.buffer for r in perm], "mismatches": mismatches}), flush=True)
+          for group in ([requests[2], requests[3]], [requests[0]], []):
+              actual = model.get_hazard_data(group)
+              assert all(value(actual[r]) == expected[r] for r in group)
+          print("MISMATCH_COUNT", mismatch_count, flush=True)
+          assert (mismatch_count > 0) if sys.argv[1] == "baseline" else (mismatch_count == 0)
+          PY
+          uv run --no-sync python research_batch_contract.py baseline
+          python - <<'PY'
+          from pathlib import Path
+          p = Path("src/physrisk/data/pregenerated_hazard_model.py")
+          s = p.read_text()
+          old = 'tuple[type[Hazard], str, str | None], list[HazardDataRequest]'
+          assert s.count(old) == 1
+          s = s.replace(old, 'tuple[type[Hazard], str, str | None, int | None], list[HazardDataRequest]')
+          old = 'request.hint.group_key() if request.hint is not None else None,'
+          assert s.count(old) == 1
+          s = s.replace(old, old + '\n                    request.buffer,')
+          old = 'for (hazard_type, indicator_id, _), batch in batches.items()'
+          assert s.count(old) == 1
+          s = s.replace(old, 'for (hazard_type, indicator_id, _, _buffer), batch in batches.items()')
+          p.write_text(s)
+          PY
+          git diff --stat
+          uv run --no-sync python research_batch_contract.py patched
+          uv run --no-sync pytest -q tests/data/test_data_retrieval.py tests/data/test_zarr_reader.py -m 'not live_data'
