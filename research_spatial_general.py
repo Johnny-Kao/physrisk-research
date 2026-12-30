@@ -157,8 +157,8 @@ def compile_points(reader,z,specs,n):
             by_mode[s.interpolation].append((i,s))
     plans={}
     for mode,group in by_mode.items():
-        im,bounds,sel=reader._curves_selection(z,n,[s.point.x for _,s in group],
-                                               [s.point.y for _,s in group],mode)
+        im,bounds,sel=reader._curves_selection(z,n,np.asarray([s.point.x for _,s in group]),
+                                               np.asarray([s.point.y for _,s in group]),mode)
         pos=0
         periodic=periodic_x(z,*reader._get_spatial_metadata(z))
         for (i,s),inside in zip(group,bounds):
@@ -397,6 +397,16 @@ def global_cases():
             g=box(-1.25,.25,.75,1.75)
             p=Point(-.5,.5)
             point_value=9359
+        if lon0==0:
+            native=ZarrReader(store=make_store(ent))
+            try:
+                native.get_curves("world",[p.x],[p.y],"floor")
+            except TypeError as e:
+                print("NATIVE_GLOBAL_SEQUENCE_COUNTEREXAMPLE",str(e))
+            else:
+                raise AssertionError("expected pinned native list modulo failure")
+            native_point=native.get_curves("world",np.asarray([p.x]),np.asarray([p.y]),"floor")[0]
+            assert np.array_equal(native_point[0],expected_band(3,point_value))
         specs=[Spec("point",p),Spec("periodic_area",p,geometry=g)]
         expected=np.stack([expected_band(3,point_value),expected_band(3,9359)])
         for mode in ["union","tiled"]:
@@ -469,6 +479,55 @@ def provider_paths():
         raise AssertionError("legacy units gate not exercised")
     val,_=invoke(SparseModel,general_plan,rsc,ent,rr)
     verify("REQUEST_LOCAL_UNITS_POLICY",val,[event3(1.,"regional"),event3(100.,"wide","cm")])
+
+
+def scaled_provider():
+    # Multi-source projected raster with 4096 actual requests, interleaved
+    # scenarios and point/shape requests. Independently known constant values.
+    tr=Affine(100,0,1200000,0,-100,5800000)
+    t2=Affine(100,0,1225600,0,-100,5800000)
+    shape=(4,260,512)
+    ch=(2,64,64)
+    crs="EPSG:3857"
+    resources=[resource("regional",{"ssp245":[2030]}),
+               resource("wide",{"ssp245":[2030],"ssp585":[2030]})]
+    entries=[("regional/ssp245_2030",shape,ch,tr,crs,"m",np.full(shape,10,dtype=np.float32)),
+             ("wide/ssp245_2030",shape,ch,t2,crs,"m",np.full(shape,100,dtype=np.float32)),
+             ("wide/ssp585_2030",shape,ch,t2,crs,"m",np.full(shape,200,dtype=np.float32))]
+    requests=[]
+    legacy_want=[]
+    sparse_want=[]
+    def response(v,path):
+        return ("event",tuple([float(v)]*4),(10.,20.,30.,40.),"m",path+"/{scenario}_{year}")
+    for i in range(64):
+        for j in range(64):
+            x=6.5+12*j
+            y=2.5+4*i
+            p=world_point(tr,crs,x,y)
+            g=world_geometry(tr,crs,box(x-1.25,y-1.25,x+1.25,y+1.25)) if (i+j)%3==0 else None
+            s="ssp245" if (i+j)%2==0 else "ssp585"
+            requests.append(req(p,s,geometry=g))
+            if s=="ssp245":
+                want=response(10,"regional") if x<512 else response(100,"wide")
+                legacy_want.append(want)
+                sparse_want.append(want)
+            else:
+                legacy_want.append(("failed","out of bounds") if x<512 else response(200,"wide"))
+                sparse_want.append(("failed","no data available") if x<256 else response(200,"wide"))
+    for mode,cls,want in [("legacy",ResearchModel,legacy_want),("request_local",SparseModel,sparse_want)]:
+        for execution,planner in [("union",general_plan),("tiled",tiled_plan)]:
+            store=make_store(entries)
+            model=cls(resource_selector=Selector(resources),scenario_year_resolver=resolve_exact_year,
+                      store=store,mode="B")
+            provider=model.hazard_data_providers[next(iter(model.hazard_data_providers))]
+            provider.sampling_executor=planner
+            start=time.perf_counter()
+            resp=model.get_hazard_data(requests)
+            elapsed=time.perf_counter()-start
+            actual=[signature(resp[r]) for r in requests]
+            assert actual==want,(mode,execution,[(i,a,b) for i,(a,b) in enumerate(zip(actual,want)) if a!=b][:3])
+            print("SCALED_PROVIDER_PASS",json.dumps({"policy":mode,"execution":execution,"requests":len(actual),
+                  "events":sum(a[0]=="event" for a in actual),"wall_s":elapsed,**chunks(store)}))
 
 def bench_inputs(workload):
     tr=Affine(100,0,1200000,0,-100,5800000)
