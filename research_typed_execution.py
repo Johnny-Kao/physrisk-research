@@ -65,6 +65,8 @@ def eligible(curve,e,p):
 def execute(assets, hazard, selector, scenarios, years, mode, chunk):
     if mode=="details":
         return calculate_impacts(assets,hazard,selector,scenarios=scenarios,years=years),Counter()
+    native_only=mode.startswith("native_")
+    mode=mode.removeprefix("native_")
     model_assets=defaultdict(list)
     for asset in assets:
         for model in selector.vuln_models_for(asset):
@@ -116,7 +118,7 @@ def execute(assets, hazard, selector, scenarios, years, mode, chunk):
                         if any(isinstance(d,HazardDataFailedResponse) for d in data):
                             slot[idx]=EmptyImpactDistrib(EmptyReason.NO_DATA); stats["missing"]+=1; continue
                         # Exact types only, no assumption of arbitrary selector/model purity.
-                        if type(model) is ConfigBasedVulnerabilityModelAcute and type(model.selector) is ConfigBasedImpactFunctionSelector:
+                        if not native_only and type(model) is ConfigBasedVulnerabilityModelAcute and type(model.selector) is ConfigBasedImpactFunctionSelector:
                             prep=prepare(model,asset,data)
                             if prep is not None and eligible(*prep):
                                 curve,e,p=prep
@@ -222,7 +224,7 @@ def verify(n,chunk):
 
 if __name__=="__main__":
     logging.disable(logging.CRITICAL)
-    p=argparse.ArgumentParser(); p.add_argument("--mode",choices=["verify","details","distribution","mean"],default="verify"); p.add_argument("--n",type=int,default=128);p.add_argument("--chunk",type=int,default=64)
+    p=argparse.ArgumentParser(); p.add_argument("--mode",choices=["verify","details","native_distribution","distribution","native_mean","mean"],default="verify"); p.add_argument("--n",type=int,default=128);p.add_argument("--chunk",type=int,default=64)
     a=p.parse_args()
     if a.mode=="verify": verify(a.n,a.chunk)
     else:
