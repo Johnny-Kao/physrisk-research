@@ -1,0 +1,34 @@
+name: Research — spatial sampling contract
+on:
+  push:
+    branches: [research/spatial-sampling-plan-20261231]
+    paths: [research_spatial_sampling.py, .github/workflows/research-spatial-sampling.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  spatial-oracle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          persist-credentials: false
+          path: research
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          repository: os-climate/physrisk
+          ref: dda6a46f1ea17c6fd5f820b5e6560a14b8826393
+          persist-credentials: false
+          path: upstream
+      - uses: astral-sh/setup-uv@v7
+      - name: Exact baseline
+        working-directory: upstream
+        run: |
+          test "$(git rev-parse HEAD)" = dda6a46f1ea17c6fd5f820b5e6560a14b8826393
+          uv sync --locked --python 3.12 --no-default-groups --group test
+      - name: Independent spatial oracle
+        working-directory: upstream
+        run: |
+          cp ../research/research_spatial_sampling.py ./research_spatial_sampling.py
+          uv run --no-sync python -u research_spatial_sampling.py
