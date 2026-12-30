@@ -57,7 +57,10 @@ def periodic_x(z,transform,crs):
 
 def pixel_geometries(z,g):
     transform,crs=ZarrReader._get_spatial_metadata(z)
-    matrix=np.array(~transform).reshape(3,3).transpose()[:,:-1].reshape(6)
+    inv=~transform
+    # Shapely expects [a,b,d,e,xoff,yoff], not the transposed
+    # affine coefficients used by the existing shape reader.
+    matrix=[inv.a,inv.b,inv.d,inv.e,inv.c,inv.f]
     if g.is_empty:
         return []
     if not g.is_valid:
@@ -351,6 +354,15 @@ def grid_cases():
                Spec("tiny",world_point(tr,crs,15.3,15.3),geometry=tiny)]
         expected=np.asarray([expected_band(n,v) for v in [10010,10260.25,11011,10010,11012,12011,15015]])
         ent=[("grid",shape,ch,tr,crs)]
+        if label=="europe_rotated":
+            legacy=ZarrReader(store=make_store(ent))
+            try:
+                old,_,_=legacy.get_max_curves("grid",[g,h,tiny],"floor")
+            except Exception as e:
+                print("NATIVE_ROTATED_GEOMETRY_COUNTEREXAMPLE",type(e).__name__,str(e))
+            else:
+                assert not np.allclose(old,expected[4:],rtol=0,atol=.02),(old,expected[4:])
+                print("NATIVE_ROTATED_GEOMETRY_COUNTEREXAMPLE",json.dumps(old.tolist()))
         for mode in ["union","tiled"]:
             got,m,indices,units,bounds=run_direct(ent,specs,mode)
             assert np.allclose(got,expected,rtol=0,atol=0.02),(label,mode,got.tolist(),expected.tolist())
