@@ -57,7 +57,7 @@ jobs:
         working-directory: upstream
         run: |
           for chunk in 64 256; do
-            for mode in native project; do
+            for mode in native dense project; do
               uv run --no-sync python ../research/research_conditional_operator.py --mode "$mode" --rows 32768 --bins ${{ matrix.bins }} --impact ${{ matrix.impact }} --chunk "$chunk"
             done
           done
