@@ -188,3 +188,70 @@ regional 2x64x64 fixtures. Next gate: generalize physical selection safely,
 add mixed-source/units, CRS, bounds and request-level scientific policy
 regression tests; then run representative scale and memory budget experiments.
 No Staging, Upstream, or visibility changes.
+
+
+## Phase 4 — general spatial execution and architecture alignment (2026-12-31 JST)
+
+**Status: Research PASS for enumerated fixtures; full pipeline integration NOT TESTED.**
+Tested commit: `cca392354694614f3a5c72fbe623efd965579820`.
+[Final isolated Linux CI](https://github.com/Johnny-Kao/physrisk-research/actions/runs/52854327659):
+correctness and benchmark completed successfully. The earlier benchmark run
+[52854046742](https://github.com/Johnny-Kao/physrisk-research/actions/runs/52854046742) also passed;
+its entrypoint omitted the new scaled provider case, corrected and executed in the
+final run. Initial runs 52853520854 and 52853740529 failed on rotated-affine
+handling and native list longitude modulo respectively; both were investigated
+and corrected in the research harness/executor, not patched upstream.
+
+- Regional EPSG:4326, EPSG:3857, rotated EPSG:3035, UTM EPSG:32632;
+  varied raster dimensions, band counts, chunk shapes, boundary behavior.
+  Explicit split periodic polygons (both longitude conventions), normalized
+  missing values, floor area and point floor/linear/min/max interior verified
+  against independent oracles. Ambiguous unsplit seam-crossing shapes,
+  non-floor polygon interpolation and regional nonfloor edge assumptions remain
+  explicitly guarded, not generally solved. Native rotated polygon indexing and
+  global Python-list modulo counterexamples recorded; no claim of complete CRS support.
+- Actual cascading provider fixture, 4,096 interspersed point/polygon requests
+  across three concrete sources, region and wide extents, two scenarios:
+
+| Ownership policy | Execution | Events | Chunk GETs / unique | Wall s |
+|---|---|---:|---:|---:|
+| Legacy | union | 2,720 | 128/128 | 0.961 |
+| Legacy | tiled | 2,720 | 128/128 | 0.981 |
+| Request-local | union | 3,424 | 160/160 | 0.659 |
+| Request-local | tiled | 3,424 | 160/160 | 0.684 |
+
+Both executors agree within each policy. The extra 704 events reflect an
+intentional policy difference, not an optimization or proof of superior
+scientific correctness. Source ownership / units / coverage require agreement
+before altering the upstream default. Historical/future exact source aliases
+validated; legacy inconsistent-unit rejection distinguished from per-request units.
+
+### Final-run benchmark (three fresh subprocess trials per mode, median)
+
+| Workload | Mode | GETs | Selection calls | Max raw read B | Wall ms | CPU ms | Peak RSS MiB |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 4,096 mixed | union | 192 | 1 | 177,952 | 539.0 | 544.5 | 177.90 |
+| 4,096 mixed | tiled | 192 | 96 | 65,536 | 566.3 | 573.3 | 177.89 |
+| 513 large shapes, ~2.86M cells | union | 384 | 1 | 11,435,424 | 754.8 | 763.7 | 582.68 |
+| 513 large shapes, ~2.86M cells | tiled | 384 | 192 | 65,536 | 251.1 | 263.6 | 197.12 |
+
+Identical result fingerprints and one GET per physical chunk in each comparison.
+Large case Peak RSS -66.2% and wall time -66.7% in this run; previous run
+572/236 ms, 582.5/197.2 MiB. Ordinary mixed case one selection is slightly
+faster. Synthetic in-memory Zarr store, not remote S3 throughput. Max raw
+read is not total memory; plan incidence may still grow with shape size,
+and no global bounded multi-source scheduler has been validated. Tiled
+execution is serial per tile in the research experiment.
+
+### Architecture decision
+
+See [ARCHITECTURE_ALIGNMENT.md](ARCHITECTURE_ALIGNMENT.md) for upstream evidence,
+code seams, two-layer architecture and phased compatibility criteria. Keep
+legacy cascade, current temporal order and public plug-in interfaces by
+default. Use one selection for ordinary loads and evaluate bounded chunk/tile
+execution above a measured work/memory threshold; no automatic threshold
+validated yet. Separate source-policy research from physical optimization.
+The next gate is real `calculate_impacts` integration with stable typed
+vulnerability consumers and existing portfolio behavior, followed by real
+network/storage and end-to-end memory validation.
+Research only; no Staging, Upstream or visibility changes.
