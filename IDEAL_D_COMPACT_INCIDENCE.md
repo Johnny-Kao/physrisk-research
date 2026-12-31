@@ -7,3 +7,29 @@ Hypothesis B: on compact plan, count raw consumers and discard normalized record
 
 Acceptance: exact metadata/missing/order and physical GET equality within each fixture; numerical atol 2e-14/rtol 1e-11; direct paths exercised; no changed normalization/reuse counts; quantify CPU, peak process RSS, incidence bytes, memo size. Interpret each increment independently and do not claim general benefit if low-reuse regresses.
 Script 475db4a2c4a852c76340698b3617505adaf5f3b1; workflow b9071cb090b5d82db6fb74a61fb0555cd7e49520; [parallel CI 52939928431](https://github.com/Johnny-Kao/physrisk-research/actions/runs/52939928431) launched, result pending.
+
+
+## Results — 2026-12-31 JST
+- [Benchmark run 52939928431](https://github.com/Johnny-Kao/physrisk-research/actions/runs/52939928431): all four scale jobs SUCCESS. Original verify job FAILED on incorrect assertion that unique coordinates imply zero raw reuse; historical dependencies reused by the same asset invalidate this assertion. Before the assertion failure, numerical/metadata/GET checks passed. Independent corrected oracle test [CI 52940174935](https://github.com/Johnny-Kao/physrisk-research/actions/runs/52940174935) SUCCESS (1/1) using unchanged benchmark implementation, verification script commit 4483225f4ec6097c9e6366a88d8dd96533b3921e and workflow cbcd311a969a6c7481eb086a6b6c2058a2b61743. Correct verification command: `python research_ideal_compact_verify.py`; original default verification entry point is superseded and still contains the false assertion. No benchmark rerun needed. All four benchmarks and corrected verify passed; do not characterize first run as all green.
+- Corrected independent oracle enumerates native model requests and assigns owner asset IDs to exact group/pair/sample keys. Eight cases (three scopes and custom fallback for each layout), 8448 built-in rows and 5120 fallback rows in total (per mode). For each default 128 case, logical 2560 / distinct 1408 / reuse 1152 exclusively same-asset temporal reuse; one-scenario one-year 512 / 512 / 0, memo 256 -> 0. Both custom fixtures retain 467 custom calls and 2560 rows each. Exact metadata/order/missing/GET parity, all numerical errors within rtol 1e-11/atol 2e-14. Large-scale unique layout has 32768 group sample entries = 8192 unique coordinates x 4 groups, yet temporal reuse remains 73728.
+
+Medians of three fresh processes, rotated order, native / direct / compact / compact_last:
+
+| Layout/assets | Rows | CPU seconds | Peak RSS KiB | GETs = unique chunks (all modes) | Max abs error |
+|---|---:|---|---|---:|---:|
+| repeated 2048 | 30720 | 3.760858 / 3.433662 / 3.323847 / 3.366242 | 411228 / 403260 / 381560 / 378212 | 744 | 2.7755575615628914e-17 |
+| unique 2048 | 30720 | 3.726196 / 3.374550 / 3.334247 / 3.283908 | 410980 / 403168 / 381512 / 378152 | 744 | 2.7755575615628914e-17 |
+| repeated 8192 | 122880 | 8.253360 / 7.718295 / 7.052605 / 7.212809 | 557068 / 514692 / 431844 / 427580 | 744 | 2.7755575615628914e-17 |
+| unique 8192 | 122880 | 10.704378 / 10.384238 / 9.693220 / 9.787099 | 565532 / 537492 / 451484 / 436276 | 744 | 2.7755575615628914e-17 |
+
+| Layout/assets | Eligible logical raw | Normalized | Reused | Peak per-group memo compact/last | Incidence + coords bytes | Group sample entries |
+|---|---:|---:|---:|---|---:|---:|
+| repeated 2048 | 40960 | 22528 | 18432 | 10240 / 2048 | 1359876 | 8192 |
+| unique 2048 | 40960 | 22528 | 18432 | 10240 / 2048 | 1359876 | 8192 |
+| repeated 8192 | 163840 | 42328 | 121512 | 19240 / 7534 | 5161476 | 15392 |
+| unique 8192 | 163840 | 90112 | 73728 | 40960 / 8192 | 5439492 | 32768 |
+
+Counters per trial; peak group memo not global cache or RSS; incidence/coordinates bytes exclude Python metadata. 8192 repeated compact: CPU -14.55%, RSS -22.48% vs native; compact_last CPU -12.61%, RSS -23.24%. Unique 8192 compact: CPU -9.45%, RSS -20.17%; compact_last CPU -8.57%, RSS -22.86%. At 8192 unique, same 122880 outputs, 12733 missing, native GET 744. Compact reduces RSS substantially and improves CPU over direct regardless of coordinate reuse. Last-use Counter is a tradeoff: further lowers memo/RSS but costs ~1-2% CPU vs compact for large fixtures; optimize counts only if needed, not blindly. G01 PASS mechanism, G02 scoped FIT, G03 substantial RSS and CPU improvement, G04 4 parallel benchmark jobs passed plus corrected oracle, G05 scoped sound, G06 GO for Research architecture only. No production deployment or C3 change.
+
+## Next boundary: actual Portfolio consumer
+Read pinned upstream `src/physrisk/kernel/risk.py`, `src/physrisk/kernel/impact_aggregator.py`, `src/physrisk/risk_models/portfolio_risk_model.py`, and `tests/risk_models/test_portfolio_models.py`. Native PortfolioRiskModel passes complete impacts to score and portfolio calculators. _classify_impacts consumes impact distributions and exceedance curves; damage/disruption share quantile; _asset_level_drilldown needs full distribution for nonlinear downtime. Mean projection cannot safely substitute for these distributions. CompanyRiskMeasureCalculator uses aggregate_impacts_with_measures, TailStore-style outputs, gross/net insurance and score accumulator. Next build a typed consumer requirement test: full distribution (not mean) from compact native groups into actual native portfolio aggregate and score path; keep result metadata, missing/zero assets in denominators, historical comparisons, full curves, seeded event order, mitigation & tail outputs. Compare native baseline, same projected Distribution contract and full API contract separately; detail/custom cases route native. Mixed Geometry/C3, real S3 and strict process memory bound still not tested. No M5, Staging, upstream or SOP modification.
