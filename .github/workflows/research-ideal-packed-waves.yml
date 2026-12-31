@@ -1,0 +1,47 @@
+name: Research D - packed waves
+on:
+  push:
+    branches: [research/ideal-d-packed-waves-20261231]
+    paths: [research_ideal_packed_waves.py, .github/workflows/research-ideal-packed-waves.yml]
+permissions:
+  contents: read
+env:
+  OPENBLAS_NUM_THREADS: "1"
+  OMP_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        workload: [verify, small, medium, large]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          persist-credentials: false
+          path: research
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          repository: os-climate/physrisk
+          ref: e518908583dea7bf863e8d072ae8bb0fc5e92288
+          persist-credentials: false
+          path: upstream
+      - uses: astral-sh/setup-uv@v7
+      - name: Exact baseline
+        working-directory: upstream
+        run: |
+          test "$(git rev-parse HEAD)" = e518908583dea7bf863e8d072ae8bb0fc5e92288
+          uv sync --locked --python 3.12 --no-default-groups --group test
+          cp ../research/research_spatial_{sampling,provider,sparse,general}.py .
+          cp ../research/research_typed_execution.py ../research/research_phase5_integration.py ../research/research_ideal_consumer_lifetime.py ../research/research_ideal_packed_waves.py .
+      - name: Same-output native provider comparisons
+        working-directory: upstream
+        run: |
+          case "${{ matrix.workload }}" in
+            verify) uv run --no-sync python -u research_ideal_packed_waves.py ;;
+            small) uv run --no-sync python -u research_ideal_packed_waves.py --bench --n 256 ;;
+            medium) uv run --no-sync python -u research_ideal_packed_waves.py --bench --n 2048 ;;
+            large) uv run --no-sync python -u research_ideal_packed_waves.py --bench --n 8192 ;;
+          esac
