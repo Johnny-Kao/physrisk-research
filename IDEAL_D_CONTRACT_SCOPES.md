@@ -29,3 +29,7 @@ research_ideal_contract_scopes.py calls the real CascadingHazardDataProvider.get
 - Measure peak working set separately from requested full outputs and plan metadata. Avoid claiming a strict total-memory bound with unbounded required outputs or arbitrary custom models.
 
 No Staging, no upstream, no M5; one limited cloud gate. 
+
+## Result — 2026-12-31 JST
+
+[CI 52926935426](https://github.com/Johnny-Kao/physrisk-research/actions/runs/52926935426) SUCCESS, job 163860187046, exact workflow commit 49a5f257aa296b0e752b155f81e6a1d6a5ff83d9. Native full scope [[0,-1,2],[0,-1,6]] vs split [[0,0,2],[0,-1,6]]. Deferred scope finalization: all 42 comparisons exact (7 cases × 2 permutations × 3 tile sizes). Therefore naive splitting is falsified under the native temporal contract; adopt semantic/physical scope separation in D research design. Test fixture mocked the array read boundary; output memmap proof does not establish actual memory/CPU/chunk improvements. Actual Zarr consumer integration remains NOT TESTED for this experiment. No production changes. Next: actual source/consumer incidence and safe incremental execution respecting semantic barriers.
