@@ -1,0 +1,150 @@
+name: T3 — C3 exact Staging validation
+on:
+  push:
+    branches: [ci/664-c3-t3-20261231]
+    paths: [.github/workflows/t3-664-c3.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  STAGING_SHA: 5a951ea6207d4ac1e7d9ca3f27cff002f8de3e8f
+  BASE_SHA: e518908583dea7bf863e8d072ae8bb0fc5e92288
+  RESEARCH_SHA: 3d3a174f98fca2b77586c6eda11e6376155d3a7f
+  OPENBLAS_NUM_THREADS: "1"
+  OMP_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"
+jobs:
+  native:
+    name: Offline native tests (Python ${{ matrix.python }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          repository: Johnny-Kao/physrisk
+          ref: ${{ env.STAGING_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+          path: staging
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        if: matrix.python == '3.12'
+        with:
+          repository: Johnny-Kao/physrisk-research
+          ref: ${{ env.RESEARCH_SHA }}
+          persist-credentials: false
+          path: research
+      - uses: astral-sh/setup-uv@v7
+      - name: Verify base, clean delta, DCO, and source identity
+        working-directory: staging
+        run: |
+          test "$(git rev-parse HEAD)" = "$STAGING_SHA"
+          test "$(git merge-base HEAD "$BASE_SHA")" = "$BASE_SHA"
+          test "$(git rev-list --count "$BASE_SHA"..HEAD)" = 2
+          git diff --check "$BASE_SHA"..HEAD
+          test "$(git diff --name-only "$BASE_SHA"..HEAD)" = "$(printf '%s\n' src/physrisk/data/hazard_data_provider.py src/physrisk/data/pregenerated_hazard_model.py src/physrisk/data/zarr_reader.py src/physrisk/kernel/vulnerability_model.py tests/data/test_data_retrieval.py tests/data/test_zarr_reader.py)"
+          git log -2 --format='%H %an <%ae> %B'
+          test "$(git log -2 --format=%B | grep -c '^Signed-off-by: Johnny Kao <19386515+Johnny-Kao@users.noreply.github.com>$')" = 2
+          sha256sum -c <<'EOF'
+          b59222efc2d947cf6515a3d9a67d997d0346d7687d6dd02779ad4922deb3b23c  src/physrisk/data/hazard_data_provider.py
+          1556fcefd77f83023c1c08b689a57c4003dc48d647153c1bc06233caee291277  src/physrisk/data/pregenerated_hazard_model.py
+          46c91b75998d6c1c8fdc0cdef57a71ec53bc5419c24230ae584d30f10bdc3ff4  src/physrisk/data/zarr_reader.py
+          eb1d4e11a696665cca3648bb8110560d05bb2f74e48b3ba5dcc819a400651b68  src/physrisk/kernel/vulnerability_model.py
+          EOF
+      - working-directory: staging
+        run: uv sync --locked --python ${{ matrix.python }} --no-default-groups --group test
+      - name: Baseline RED — mixed sampling order
+        if: matrix.python == '3.12'
+        working-directory: staging
+        run: |
+          mkdir -p evidence
+          files="src/physrisk/data/hazard_data_provider.py src/physrisk/data/pregenerated_hazard_model.py src/physrisk/data/zarr_reader.py src/physrisk/kernel/vulnerability_model.py"
+          git restore --source="$BASE_SHA" -- $files
+          set +e
+          uv run --no-sync pytest -q tests/data/test_data_retrieval.py -k mixed_buffer_integration --junitxml=evidence/baseline.xml
+          rc=$?
+          set -e
+          git restore --source=HEAD -- $files
+          test "$rc" = 1
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+          cases = ET.parse("evidence/baseline.xml").findall(".//testcase")
+          assert len(cases) == 2, cases
+          for case in cases:
+              failure = case.find("failure")
+              assert failure is not None and "Arrays are not equal" in (failure.text or ""), case.attrib
+          print("BASELINE_RED_EXPECTED: 2 order-specific value mismatches")
+          PY
+          git diff --exit-code
+      - name: All offline native tests
+        working-directory: staging
+        run: |
+          mkdir -p evidence
+          uv run --no-sync pytest -m 'not live_data' -q --junitxml=evidence/pytest.xml
+      - name: Verify tracked worktree, attribute previously confirmed fixture newline
+        if: always()
+        working-directory: staging
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import subprocess
+          changes = subprocess.check_output(["git", "diff", "--name-only", "-z"]).decode().split("\0")
+          changes = [p for p in changes if p]
+          allowed = "tests/test_data/inputs/test_api_hazard_model#hazard_cache.json"
+          if changes:
+              assert changes == [allowed], changes
+              original = subprocess.check_output(["git", "show", f"HEAD:{allowed}"])
+              assert original.endswith(b"\n") and Path(allowed).read_bytes() == original[:-1]
+              print("BASELINE_CONFIRMED_FIXTURE_NEWLINE_ONLY", allowed)
+              subprocess.run(["git", "restore", "--", allowed], check=True)
+          PY
+          git diff --exit-code
+      - name: Research C3 contract oracle and native full risk pipeline on exact Staging
+        if: matrix.python == '3.12'
+        working-directory: staging
+        run: |
+          test "$(git -C ../research rev-parse HEAD)" = "$RESEARCH_SHA"
+          for f in data/hazard_data_provider data/pregenerated_hazard_model data/zarr_reader kernel/vulnerability_model; do
+            cmp "src/physrisk/$f.py" "../research/candidate_664/src/physrisk/$f.py"
+          done
+          cp ../research/research_spatial_{sampling,provider,sparse,general}.py .
+          cp ../research/research_typed_execution.py ../research/research_phase5_integration.py ../research/research_664_integrated.py ../research/research_legacy_shape.py .
+          uv run --no-sync python -u research_664_integrated.py
+          git diff --exit-code
+      - name: Paired reader benchmark — synthetic, three fresh processes each
+        if: matrix.python == '3.12'
+        working-directory: staging
+        run: |
+          uv run --no-sync python -u research_664_integrated.py --benchmark | tee evidence/benchmark.txt
+          git diff --exit-code
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: c3-native-${{ matrix.python }}
+          path: staging/evidence/
+          if-no-files-found: warn
+  quality:
+    name: Native pre-commit and package build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          repository: Johnny-Kao/physrisk
+          ref: ${{ env.STAGING_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+      - run: uv sync --locked --python 3.12 --no-default-groups --group test --group dev
+      - name: Native pre-commit checks
+        run: |
+          test "$(git rev-parse HEAD)" = "$STAGING_SHA"
+          git diff --check "$BASE_SHA"..HEAD
+          uv run --no-sync pre-commit run --all-files
+          git diff --exit-code
+      - name: Build distribution
+        if: always()
+        run: uv build
