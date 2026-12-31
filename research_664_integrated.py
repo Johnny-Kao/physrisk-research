@@ -188,6 +188,8 @@ def oracles():
     from physrisk.kernel.vulnerability_model import VulnerabilityModel, DeterministicVulnerabilityModel
     from physrisk.kernel.impact_distrib import ImpactType
     class GenericModel(VulnerabilityModel):
+        def applies_to(self, asset):
+            return True
         def get_impact_curve(self, intensity_bin_centres, asset):
             raise NotImplementedError
     point_asset = Asset(latitude=r.y,longitude=r.x)
