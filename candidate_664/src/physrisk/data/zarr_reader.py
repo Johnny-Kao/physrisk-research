@@ -1110,9 +1110,7 @@ class ZarrReader:
                 if isinstance(transformed_shape, Point)
                 else MultiPoint(transformed_shape.exterior.coords)
             )
-            for transformed_shape, multipoint in zip(
-                transformed_shapes, multipoints
-            )
+            for transformed_shape, multipoint in zip(transformed_shapes, multipoints)
         ]
         image_coords = np.array(
             [
