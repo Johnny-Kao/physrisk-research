@@ -99,14 +99,18 @@ class PregeneratedHazardModel(HazardModel):
         self, requests: Sequence[HazardDataRequest]
     ) -> dict[HazardDataRequest, HazardDataResponse]:
         """Group compatible requests and retrieve their data concurrently."""
-        batches: dict[tuple[type[Hazard], str, str | None, int | None], list[HazardDataRequest]] = (
-            defaultdict(list)
-        )
+        batches: dict[
+            tuple[type[Hazard], str, str | None, int | None], list[HazardDataRequest]
+        ] = defaultdict(list)
         for request in requests:
             provider = self.hazard_data_providers.get(request.hazard_type)
             # Only the native cascading provider supports heterogeneous sampling.
             # Keep the scalar-buffer contract for custom providers.
-            legacy_buffer = None if type(provider) is CascadingHazardDataProvider else request.buffer
+            legacy_buffer = (
+                None
+                if type(provider) is CascadingHazardDataProvider
+                else request.buffer
+            )
             batches[
                 (
                     request.hazard_type,
@@ -179,14 +183,23 @@ class PregeneratedHazardModel(HazardModel):
             not spec.is_point for spec in specs
         ):
             results = await hazard_data_provider.get_data(
-                longitudes, latitudes, indicator_id=indicator_id,
-                scenarios=scenarios, years=years, hint=hint,
+                longitudes,
+                latitudes,
+                indicator_id=indicator_id,
+                scenarios=scenarios,
+                years=years,
+                hint=hint,
                 sampling_specs=specs,
             )
         else:
             results = await hazard_data_provider.get_data(
-                longitudes, latitudes, indicator_id=indicator_id,
-                scenarios=scenarios, years=years, hint=hint, buffer=specs[0].buffer,
+                longitudes,
+                latitudes,
+                indicator_id=indicator_id,
+                scenarios=scenarios,
+                years=years,
+                hint=hint,
+                buffer=specs[0].buffer,
             )
 
         for request in batch:

@@ -177,7 +177,9 @@ class CascadingHazardDataProvider:
             DataSourcingError: A selected array does not exist.
             ValueError: Selected arrays have inconsistent geographic coverage or units.
         """
-        if sampling_specs is not None and (len(sampling_specs) != len(longitudes) or len(latitudes) != len(longitudes)):
+        if sampling_specs is not None and (
+            len(sampling_specs) != len(longitudes) or len(latitudes) != len(longitudes)
+        ):
             raise ValueError("sampling specs must be aligned with coordinates")
         requested_scenario_years = [
             ScenarioYear(scenario, year)
@@ -253,8 +255,17 @@ class CascadingHazardDataProvider:
                 resource,
                 weighted_sums_by_request,
                 buffer,
-                **({"sampling_specs": [spec for spec, covered in zip(sampling_specs, coverage_mask) if covered]}
-                   if sampling_specs is not None else {}),
+                **(
+                    {
+                        "sampling_specs": [
+                            spec
+                            for spec, covered in zip(sampling_specs, coverage_mask)
+                            if covered
+                        ]
+                    }
+                    if sampling_specs is not None
+                    else {}
+                ),
             )
             for requested_scenario_year, partial_result in resource_results.items():
                 partial_results_by_request.setdefault(
@@ -353,7 +364,11 @@ class CascadingHazardDataProvider:
                         resource.path_for_scenario_year(
                             source_scenario_year.scenario, source_scenario_year.year
                         ),
-                        **({"sampling_specs": sampling_specs} if sampling_specs is not None else {}),
+                        **(
+                            {"sampling_specs": sampling_specs}
+                            if sampling_specs is not None
+                            else {}
+                        ),
                     )
                     for source_scenario_year in source_scenario_years
                 )
@@ -438,8 +453,15 @@ class CascadingHazardDataProvider:
     ):
         in_bounds_mask = None
         if sampling_specs is not None:
-            values, in_bounds_mask, indices, units = await self._reader.get_sampled_curves_async(
-                concrete_path, sampling_specs, self._interpolation,
+            (
+                values,
+                in_bounds_mask,
+                indices,
+                units,
+            ) = await self._reader.get_sampled_curves_async(
+                concrete_path,
+                sampling_specs,
+                self._interpolation,
             )
         elif buffer is None:
             (

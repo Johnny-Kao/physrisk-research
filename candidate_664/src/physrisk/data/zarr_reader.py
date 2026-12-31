@@ -180,7 +180,9 @@ class SamplingSpec:
             raise ValueError("The buffer must be an integer between 0 and 1000 metres.")
         if self.buffer:
             return self.point.buffer(
-                ZarrReader._get_equivalent_buffer_in_arc_degrees(self.latitude, self.buffer)
+                ZarrReader._get_equivalent_buffer_in_arc_degrees(
+                    self.latitude, self.buffer
+                )
             )
         return self.point
 
@@ -188,45 +190,57 @@ class SamplingSpec:
 class _UnsupportedSamplingError(ValueError):
     """Sampling policy outside the validated floor-area domain."""
 
+
 @lru_cache(maxsize=32)
 def _is_wgs84(crs):
-    return CRS.from_user_input(crs)==CRS.from_epsg(4326)
+    return CRS.from_user_input(crs) == CRS.from_epsg(4326)
+
 
 @lru_cache(maxsize=32)
-def _transformer(source,target):
-    return Transformer.from_crs(source,target,always_xy=True)
+def _transformer(source, target):
+    return Transformer.from_crs(source, target, always_xy=True)
 
-def _periodic_x(z,transform,crs):
-    return (_is_wgs84(crs)
-            and abs(transform.b)<1e-12 and abs(transform.d)<1e-12
-            and math.isclose(abs(transform.a)*z.shape[2],360.,rel_tol=0,abs_tol=1e-6))
 
-def _pixel_geometries(z,g):
-    transform,crs=ZarrReader._get_spatial_metadata(z)
-    inv=~transform
+def _periodic_x(z, transform, crs):
+    return (
+        _is_wgs84(crs)
+        and abs(transform.b) < 1e-12
+        and abs(transform.d) < 1e-12
+        and math.isclose(abs(transform.a) * z.shape[2], 360.0, rel_tol=0, abs_tol=1e-6)
+    )
+
+
+def _pixel_geometries(z, g):
+    transform, crs = ZarrReader._get_spatial_metadata(z)
+    inv = ~transform
     # Shapely expects [a,b,d,e,xoff,yoff], not the transposed
     # affine coefficients used by the existing shape reader.
-    matrix=[inv.a,inv.b,inv.d,inv.e,inv.c,inv.f]
+    matrix = [inv.a, inv.b, inv.d, inv.e, inv.c, inv.f]
     if g.is_empty:
         return []
     if not g.is_valid:
         raise _UnsupportedSamplingError("invalid geometry")
     if not _is_wgs84(crs):
-        g=shapely.ops.transform(_transformer("EPSG:4326",crs).transform,g)
-    if _periodic_x(z,transform,crs):
-        parts=list(g.geoms) if g.geom_type=="MultiPolygon" else [g]
-        xmin,xmax=sorted([transform.c,(transform*(z.shape[2],0))[0]])
-        shifted=[]
+        g = shapely.ops.transform(_transformer("EPSG:4326", crs).transform, g)
+    if _periodic_x(z, transform, crs):
+        parts = list(g.geoms) if g.geom_type == "MultiPolygon" else [g]
+        xmin, xmax = sorted([transform.c, (transform * (z.shape[2], 0))[0]])
+        shifted = []
         for part in parts:
-            if part.bounds[2]-part.bounds[0]>180:
-                raise _UnsupportedSamplingError("ambiguous unsplit antimeridian geometry")
-            lo=math.ceil((xmin-part.bounds[2])/360)
-            hi=math.floor((xmax-part.bounds[0])/360)
-            shifted.extend(affinity.translate(part,xoff=360*k) for k in range(lo,hi+1))
-        parts=shifted
+            if part.bounds[2] - part.bounds[0] > 180:
+                raise _UnsupportedSamplingError(
+                    "ambiguous unsplit antimeridian geometry"
+                )
+            lo = math.ceil((xmin - part.bounds[2]) / 360)
+            hi = math.floor((xmax - part.bounds[0]) / 360)
+            shifted.extend(
+                affinity.translate(part, xoff=360 * k) for k in range(lo, hi + 1)
+            )
+        parts = shifted
     else:
-        parts=[g]
-    return [affinity.affine_transform(part,matrix) for part in parts]
+        parts = [g]
+    return [affinity.affine_transform(part, matrix) for part in parts]
+
 
 @dataclass
 class _AreaPlan:
@@ -236,60 +250,64 @@ class _AreaPlan:
     estimated_cells: int
     fallback: tuple[int, int] | None = None
 
-def _tile_box(z,tile):
-    cy,cx=z.chunks[1:]
-    ty,tx=tile
-    y0,x0=ty*cy,tx*cx
-    return y0,min(y0+cy,z.shape[1]),x0,min(x0+cx,z.shape[2])
 
-def _cells_in_tile(z,area,tile):
-    y0,y1,x0,x1=_tile_box(z,tile)
+def _tile_box(z, tile):
+    cy, cx = z.chunks[1:]
+    ty, tx = tile
+    y0, x0 = ty * cy, tx * cx
+    return y0, min(y0 + cy, z.shape[1]), x0, min(x0 + cx, z.shape[2])
+
+
+def _cells_in_tile(z, area, tile):
+    y0, y1, x0, x1 = _tile_box(z, tile)
     if area.fallback is not None:
-        x,y=area.fallback
-        if x0<=x<x1 and y0<=y<y1:
-            return np.asarray([x]),np.asarray([y])
-        return np.empty(0,dtype=int),np.empty(0,dtype=int)
-    xx,yy=np.meshgrid(np.arange(x0,x1),np.arange(y0,y1))
-    mask=np.zeros(xx.shape,dtype=bool)
+        x, y = area.fallback
+        if x0 <= x < x1 and y0 <= y < y1:
+            return np.asarray([x]), np.asarray([y])
+        return np.empty(0, dtype=int), np.empty(0, dtype=int)
+    xx, yy = np.meshgrid(np.arange(x0, x1), np.arange(y0, y1))
+    mask = np.zeros(xx.shape, dtype=bool)
     for g in area.tiles[tile]:
-        mask|=shapely.intersects_xy(g,xx,yy)
-    return xx[mask],yy[mask]
+        mask |= shapely.intersects_xy(g, xx, yy)
+    return xx[mask], yy[mask]
 
-def _compile_area(z,geometry):
-    geoms=_pixel_geometries(z,geometry)
-    cy,cx=z.chunks[1:]
-    tiles=defaultdict(list)
+
+def _compile_area(z, geometry):
+    geoms = _pixel_geometries(z, geometry)
+    cy, cx = z.chunks[1:]
+    tiles = defaultdict(list)
     estimated_cells = 0
     for g in geoms:
         if not np.all(np.isfinite(g.bounds)):
             raise _UnsupportedSamplingError("nonfinite projected geometry")
         if g.is_empty:
             continue
-        x0,y0,x1,y1=g.bounds
-        xl,xh=max(0,math.ceil(x0)),min(z.shape[2]-1,math.floor(x1))
-        yl,yh=max(0,math.ceil(y0)),min(z.shape[1]-1,math.floor(y1))
-        if xl<=xh and yl<=yh:
-            estimated_cells += (xh-xl+1) * (yh-yl+1)
-            for ty in range(yl//cy,yh//cy+1):
-                for tx in range(xl//cx,xh//cx+1):
-                    tiles[ty,tx].append(g)
-    area=_AreaPlan(dict(tiles),estimated_cells)
+        x0, y0, x1, y1 = g.bounds
+        xl, xh = max(0, math.ceil(x0)), min(z.shape[2] - 1, math.floor(x1))
+        yl, yh = max(0, math.ceil(y0)), min(z.shape[1] - 1, math.floor(y1))
+        if xl <= xh and yl <= yh:
+            estimated_cells += (xh - xl + 1) * (yh - yl + 1)
+            for ty in range(yl // cy, yh // cy + 1):
+                for tx in range(xl // cx, xh // cx + 1):
+                    tiles[ty, tx].append(g)
+    area = _AreaPlan(dict(tiles), estimated_cells)
     # Detect the no-grid-node case before any I/O so a tiny shape's legacy
     # bbox-centre fallback cannot reread a previously fetched chunk.
-    if not any(_cells_in_tile(z,area,t)[0].size for t in area.tiles):
+    if not any(_cells_in_tile(z, area, t)[0].size for t in area.tiles):
         for g in geoms:
-            if not g.intersects(box(0,0,z.shape[2],z.shape[1])):
+            if not g.intersects(box(0, 0, z.shape[2], z.shape[1])):
                 continue
-            x0,y0,x1,y1=g.bounds
-            x,y=int(math.floor((x0+x1)/2)),int(math.floor((y0+y1)/2))
-            if 0<=x<z.shape[2] and 0<=y<z.shape[1]:
-                area.fallback=(x,y)
-                area.tiles={(y//cy,x//cx):[g]}
+            x0, y0, x1, y1 = g.bounds
+            x, y = int(math.floor((x0 + x1) / 2)), int(math.floor((y0 + y1) / 2))
+            if 0 <= x < z.shape[2] and 0 <= y < z.shape[1]:
+                area.fallback = (x, y)
+                area.tiles = {(y // cy, x // cx): [g]}
                 area.estimated_cells = 1
                 return area
-        area.tiles={}
+        area.tiles = {}
         area.estimated_cells = 0
     return area
+
 
 @dataclass
 class _PointPlan:
@@ -298,13 +316,17 @@ class _PointPlan:
     selection: tuple
     mode: str
 
+
 def _compile_points(reader, z, specs, n, interpolation):
     group = [(i, s) for i, s in enumerate(specs) if s.is_point]
     if not group:
         return {}
     image, bounds, selection = reader._curves_selection(
-        z, n, np.asarray([s.longitude for _, s in group]),
-        np.asarray([s.latitude for _, s in group]), interpolation,
+        z,
+        n,
+        np.asarray([s.longitude for _, s in group]),
+        np.asarray([s.latitude for _, s in group]),
+        interpolation,
     )
     if any(np.any(v < 0) or np.any(v >= z.shape[k]) for k, v in enumerate(selection)):
         raise _UnsupportedSamplingError("point selection outside raster")
@@ -312,8 +334,8 @@ def _compile_points(reader, z, specs, n, interpolation):
     pos = 0
     for (i, _), inside in zip(group, bounds):
         if inside:
-            im = image[:, pos:pos + 1]
-            sub = tuple(v[pos*n:(pos+1)*n] for v in selection)
+            im = image[:, pos : pos + 1]
+            sub = tuple(v[pos * n : (pos + 1) * n] for v in selection)
             pos += 1
         else:
             im = image[:, :0]
@@ -322,77 +344,94 @@ def _compile_points(reader, z, specs, n, interpolation):
     return plans
 
 
-def _reduce_area(data,n):
+def _reduce_area(data, n):
     if not np.size(data):
-        return np.full(n,np.nan)
-    return np.fmax.reduce(ZarrReader._handle_legacy_nans(data).reshape(-1,n),axis=0)
+        return np.full(n, np.nan)
+    return np.fmax.reduce(ZarrReader._handle_legacy_nans(data).reshape(-1, n), axis=0)
 
-def _area_selection(z,area,n):
-    xy_cells=[_cells_in_tile(z,area,t) for t in sorted(area.tiles)]
+
+def _area_selection(z, area, n):
+    xy_cells = [_cells_in_tile(z, area, t) for t in sorted(area.tiles)]
     if not xy_cells:
-        return tuple(np.empty(0,dtype=int) for _ in range(3))
-    xs=np.concatenate([p[0] for p in xy_cells])
-    ys=np.concatenate([p[1] for p in xy_cells])
-    return ZarrReader._floor_selection(z.shape,np.vstack([xs,ys]),n)
+        return tuple(np.empty(0, dtype=int) for _ in range(3))
+    xs = np.concatenate([p[0] for p in xy_cells])
+    ys = np.concatenate([p[1] for p in xy_cells])
+    return ZarrReader._floor_selection(z.shape, np.vstack([xs, ys]), n)
 
-async def _union_execute(reader,z,plans,n):
-    selections=[p.selection if isinstance(p,_PointPlan) else _area_selection(z,p,n) for p in plans]
-    encoded=[np.ravel_multi_index(tuple(v.reshape(-1) for v in sel),z.shape) for sel in selections]
-    logical=np.concatenate(encoded) if encoded else np.empty(0,dtype=np.int64)
-    unique,inverse=np.unique(logical,return_inverse=True)
-    raw=await z.get_coordinate_selection(np.unravel_index(unique,z.shape)) if unique.size else np.empty(0)
-    results=[]
-    start=0
-    for p,sel,code in zip(plans,selections,encoded):
-        stop=start+len(code)
-        data=raw[inverse[start:stop]].reshape(sel[0].shape)
-        if isinstance(p,_PointPlan):
-            results.append(reader._curves_from_data(data,p.image,p.bounds,n,p.mode)[0])
+
+async def _union_execute(reader, z, plans, n):
+    selections = [
+        p.selection if isinstance(p, _PointPlan) else _area_selection(z, p, n)
+        for p in plans
+    ]
+    encoded = [
+        np.ravel_multi_index(tuple(v.reshape(-1) for v in sel), z.shape)
+        for sel in selections
+    ]
+    logical = np.concatenate(encoded) if encoded else np.empty(0, dtype=np.int64)
+    unique, inverse = np.unique(logical, return_inverse=True)
+    raw = (
+        await z.get_coordinate_selection(np.unravel_index(unique, z.shape))
+        if unique.size
+        else np.empty(0)
+    )
+    results = []
+    start = 0
+    for p, sel, code in zip(plans, selections, encoded):
+        stop = start + len(code)
+        data = raw[inverse[start:stop]].reshape(sel[0].shape)
+        if isinstance(p, _PointPlan):
+            results.append(
+                reader._curves_from_data(data, p.image, p.bounds, n, p.mode)[0]
+            )
         else:
-            results.append(_reduce_area(data,n))
-        start=stop
+            results.append(_reduce_area(data, n))
+        start = stop
     return results
 
-async def _tile_execute(reader,z,plans,n):
+
+async def _tile_execute(reader, z, plans, n):
     # Key property: one native tile read per touched physical spatial tile.
     # Point dependencies are small and reconstructed after the tiles; each
     # floor-area reducer retains only n maxima while streaming data.
-    cy,cx=z.chunks[1:]
-    area_ops=defaultdict(list)
-    point_ops=defaultdict(list)
-    point_raw={}
-    results={}
-    for i,p in enumerate(plans):
-        if isinstance(p,_PointPlan):
-            flat=tuple(v.reshape(-1) for v in p.selection)
-            point_raw[i]=np.empty(len(flat[0]),dtype=z.dtype)
-            for pos,(b,y,x) in enumerate(zip(*flat)):
-                point_ops[int(y)//cy,int(x)//cx].append((i,pos,int(b),int(y),int(x)))
+    cy, cx = z.chunks[1:]
+    area_ops = defaultdict(list)
+    point_ops = defaultdict(list)
+    point_raw = {}
+    results = {}
+    for i, p in enumerate(plans):
+        if isinstance(p, _PointPlan):
+            flat = tuple(v.reshape(-1) for v in p.selection)
+            point_raw[i] = np.empty(len(flat[0]), dtype=z.dtype)
+            for pos, (b, y, x) in enumerate(zip(*flat)):
+                point_ops[int(y) // cy, int(x) // cx].append(
+                    (i, pos, int(b), int(y), int(x))
+                )
         else:
-            results[i]=np.full(n,np.nan)
+            results[i] = np.full(n, np.nan)
             for tile in p.tiles:
                 area_ops[tile].append(i)
-    for tile in sorted(set(area_ops)|set(point_ops)):
-        y0,y1,x0,x1=_tile_box(z,tile)
+    for tile in sorted(set(area_ops) | set(point_ops)):
+        y0, y1, x0, x1 = _tile_box(z, tile)
         # Gather only area nodes actually within geometry before reading.
-        areas=[]
+        areas = []
         for i in area_ops[tile]:
-            xs,ys=_cells_in_tile(z,plans[i],tile)
+            xs, ys = _cells_in_tile(z, plans[i], tile)
             if xs.size:
-                areas.append((i,xs-x0,ys-y0))
-        pts=point_ops[tile]
+                areas.append((i, xs - x0, ys - y0))
+        pts = point_ops[tile]
         if not areas and not pts:
             continue
-        raw=np.asarray(await z.getitem((slice(None),slice(y0,y1),slice(x0,x1))))
-        for i,xs,ys in areas:
-            vals=reader._handle_legacy_nans(raw[:,ys,xs])
-            results[i]=np.fmax(results[i],np.fmax.reduce(vals,axis=1))
-        for i,pos,b,y,x in pts:
-            point_raw[i][pos]=raw[b,y-y0,x-x0]
-    for i,p in enumerate(plans):
-        if isinstance(p,_PointPlan):
-            data=point_raw[i].reshape(p.selection[0].shape)
-            results[i]=reader._curves_from_data(data,p.image,p.bounds,n,p.mode)[0]
+        raw = np.asarray(await z.getitem((slice(None), slice(y0, y1), slice(x0, x1))))
+        for i, xs, ys in areas:
+            vals = reader._handle_legacy_nans(raw[:, ys, xs])
+            results[i] = np.fmax(results[i], np.fmax.reduce(vals, axis=1))
+        for i, pos, b, y, x in pts:
+            point_raw[i][pos] = raw[b, y - y0, x - x0]
+    for i, p in enumerate(plans):
+        if isinstance(p, _PointPlan):
+            data = point_raw[i].reshape(p.selection[0].shape)
+            results[i] = reader._curves_from_data(data, p.image, p.bounds, n, p.mode)[0]
     return [results[i] for i in range(len(plans))]
 
 
@@ -839,23 +878,29 @@ class ZarrReader:
     async def _get_sampled_curves(self, set_id, specs, interpolation):
         if all(spec.is_point for spec in specs):
             return await self._get_curves(
-                set_id, np.asarray([s.longitude for s in specs]),
-                np.asarray([s.latitude for s in specs]), interpolation,
+                set_id,
+                np.asarray([s.longitude for s in specs]),
+                np.asarray([s.latitude for s in specs]),
+                interpolation,
             )
         if interpolation != "floor":
             # Existing nonfloor area semantics are not changed by this candidate.
             points = [i for i, s in enumerate(specs) if s.is_point]
             areas = [i for i, s in enumerate(specs) if not s.is_point]
             values, indices, units = await self._get_max_curves(
-                set_id, [specs[i].shape() for i in areas], interpolation,
+                set_id,
+                [specs[i].shape() for i in areas],
+                interpolation,
             )
             out = np.empty((len(specs), len(indices)))
             bounds = np.ones(len(specs), dtype=bool)
             out[areas] = values
             if points:
                 v, b, point_indices, point_units = await self._get_curves(
-                    set_id, np.asarray([specs[i].longitude for i in points]),
-                    np.asarray([specs[i].latitude for i in points]), interpolation,
+                    set_id,
+                    np.asarray([specs[i].longitude for i in points]),
+                    np.asarray([specs[i].latitude for i in points]),
+                    interpolation,
                 )
                 if not np.array_equal(point_indices, indices) or point_units != units:
                     raise ValueError("inconsistent sampling metadata")
@@ -865,12 +910,24 @@ class ZarrReader:
         indices, _ = self.get_index_values(z)
         n = len(indices)
         if len(z.shape) != 3 or n != z.shape[0]:
-            raise _UnsupportedSamplingError("expected index,y,x raster with matching index metadata")
+            raise _UnsupportedSamplingError(
+                "expected index,y,x raster with matching index metadata"
+            )
         plan = await asyncio.to_thread(
-            _SpatialDependencyPlan.compile, self, z, specs, n, interpolation,
+            _SpatialDependencyPlan.compile,
+            self,
+            z,
+            specs,
+            n,
+            interpolation,
         )
         values = await plan.execute(self, z, n)
-        return np.asarray(values), plan.in_bounds, np.asarray(indices), z.attrs.get("units", "default")
+        return (
+            np.asarray(values),
+            plan.in_bounds,
+            np.asarray(indices),
+            z.attrs.get("units", "default"),
+        )
 
     def get_max_curves(
         self, set_id: str, shapes: Sequence[Polygon], interpolation: str = "floor"
