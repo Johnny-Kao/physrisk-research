@@ -1,0 +1,78 @@
+name: Research — 664 C3 contract convergence
+on:
+  push:
+    branches: [research/664-c3-20261231]
+    paths:
+      - 'candidate_664/**'
+      - 'research_664_integrated.py'
+      - 'research_664_c3_compare.py'
+      - '.github/workflows/research-664-c3.yml'
+permissions:
+  contents: read
+env:
+  OPENBLAS_NUM_THREADS: "1"
+  OMP_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"
+jobs:
+  candidate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          path: research
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          repository: os-climate/physrisk
+          ref: dda6a46f1ea17c6fd5f820b5e6560a14b8826393
+          persist-credentials: false
+          path: upstream
+      - uses: astral-sh/setup-uv@v7
+      - name: Exact baseline and C2/C3 overlays
+        working-directory: upstream
+        run: |
+          test "$(git rev-parse HEAD)" = dda6a46f1ea17c6fd5f820b5e6560a14b8826393
+          uv sync --locked --python 3.12 --no-default-groups --group test
+          mkdir -p /tmp/c2/src/physrisk/{data,kernel}
+          for f in pregenerated_hazard_model hazard_data_provider zarr_reader; do
+            git -C ../research show 08e4aea02776d3c4b4f9026771b252990ed4aca8:candidate_664/src/physrisk/data/$f.py > /tmp/c2/src/physrisk/data/$f.py
+          done
+          cp src/physrisk/kernel/vulnerability_model.py /tmp/c2/src/physrisk/kernel/
+          git -C ../research show 08e4aea02776d3c4b4f9026771b252990ed4aca8:research_664_integrated.py > research_664_integrated_c2.py
+          cp -r ../research/candidate_664/src/physrisk/* src/physrisk/
+          git diff --stat
+          git diff --check
+          cp ../research/research_spatial_{sampling,provider,sparse,general}.py .
+          cp ../research/research_typed_execution.py ../research/research_phase5_integration.py ../research/research_664_integrated.py ../research/research_664_c3_compare.py .
+      - name: Native lint and format preparation
+        working-directory: upstream
+        run: |
+          files="src/physrisk/data/pregenerated_hazard_model.py src/physrisk/data/hazard_data_provider.py src/physrisk/data/zarr_reader.py src/physrisk/kernel/vulnerability_model.py"
+          uvx --from ruff==0.14.13 ruff check $files
+          uvx --from ruff==0.14.13 ruff format $files
+          uvx --from ruff==0.14.13 ruff format --check $files
+          mkdir -p /tmp/c3/src/physrisk/{data,kernel}
+          cp src/physrisk/data/{pregenerated_hazard_model,hazard_data_provider,zarr_reader}.py /tmp/c3/src/physrisk/data/
+          cp src/physrisk/kernel/vulnerability_model.py /tmp/c3/src/physrisk/kernel/
+          python - <<'PY'
+          from pathlib import Path
+          import hashlib, base64, gzip
+          for path in sorted(Path("/tmp/c3/src/physrisk").rglob("*.py")):
+              rel=path.relative_to("/tmp/c3")
+              previous = Path("../research/candidate_664") / rel
+              data=path.read_bytes()
+              print("FORMATTED_SHA", rel, hashlib.sha256(data).hexdigest())
+              if data != previous.read_bytes():
+                  print("FORMAT_FILE", rel, base64.b64encode(gzip.compress(data)).decode())
+          PY
+      - name: Full offline native regression suite
+        working-directory: upstream
+        run: uv run --no-sync pytest -m 'not live_data' -q
+      - name: C3 contract oracles and native calculate_impacts
+        working-directory: upstream
+        run: uv run --no-sync python -u research_664_integrated.py
+      - name: Paired same-run A/C2/C3 benchmark
+        working-directory: upstream
+        run: uv run --no-sync python -u research_664_c3_compare.py

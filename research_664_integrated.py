@@ -39,7 +39,20 @@ def model_for(store, resources, mode="candidate", resolver=resolve_exact_year):
     opts = dict(resource_selector=Selector(resources), scenario_year_resolver=resolver, store=store)
     if mode == "candidate":
         return ZarrHazardModel(**opts)
-    return ResearchModel(**opts, mode=mode)
+    model = ResearchModel(**opts, mode=mode)
+    if mode == "A":
+        reader = model.hazard_data_providers[RiverineInundation]._reader
+        async def legacy_shape_read(set_id, shapes, interpolation):
+            async def execute():
+                z = await reader._get_array(set_id)
+                indices, _ = reader.get_index_values(z)
+                image, counts, selection = await asyncio.to_thread(reader._max_curves_selection, z, len(indices), shapes, interpolation)
+                data = await z.get_coordinate_selection(selection)
+                values = await asyncio.to_thread(reader._max_curves_from_data, data, image, counts, len(indices), interpolation)
+                return values, np.asarray(indices), z.attrs.get("units", "default")
+            return await reader._async(execute())
+        reader.get_max_curves_async = legacy_shape_read
+    return model
 
 def run(store, resources, requests, mode="candidate", resolver=resolve_exact_year):
     model = model_for(store, resources, mode, resolver)
@@ -64,12 +77,12 @@ def oracles():
         verify("CANDIDATE_MIXED",got,expected if order is requests else expected[::-1])
         assert measurements["chunk_gets"] == measurements["unique_chunks"], measurements
         print("CANDIDATE_MIXED_READS",json.dumps(measurements))
-    # Missing legacy values: area and point both normalize sentinel.
+    # Preserve baseline floor area sentinel behavior; point normalizes sentinel.
     missing=raster.copy()
     missing[:,10,10]=-9999
     got,_=run(store_for([("grid/ssp585_2030",0,missing,"m")]),rs,
               [req(p),req(p,geometry=rect(9.75,9.75,10.25,10.25))])
-    verify("CANDIDATE_NODATA",got,[event((0.,),"grid",(100,))]*2)
+    verify("CANDIDATE_NODATA",got,[event((0.,),"grid",(100,)),event((-9999.,-9999.),"grid")])
     # Legacy third-party provider gets scalar buffers; never new keywords.
     native = model_for(store_for(entries), rs)
     delegate = native.hazard_data_providers[RiverineInundation]
@@ -152,20 +165,92 @@ def oracles():
         assert np.all(b)
         print("CANDIDATE_GLOBAL_PERIODIC_PASS",lon0)
 
-    # Nonfloor interpolation: retain the existing point and area reducers exactly.
-    # This verifies fallback parity, not one shared read for nonfloor area.
+    # Nonfloor interpolation: retain existing point and area reducers, with one shared read.
     tr=Affine(.01,0,-10,0,-.01,45)
     entries=[("grid",(2,37,53),(1,8,11),tr,"EPSG:4326")]
     p=world_point(tr,"EPSG:4326",10.75,10.75)
     g=world_geometry(tr,"EPSG:4326",box(8.25,9.25,12.75,11.75))
     for mode in ["linear","max","min"]:
-        reader=ZarrReader(store=make_store(entries))
+        store=make_store(entries)
+        reader=ZarrReader(store=store)
         native_point=reader.get_curves("grid",np.array([p.x]),np.array([p.y]),mode)[0]
         native_area=reader.get_max_curves("grid",[g],mode)[0]
+        store.chunk_gets.clear()
         got,b,_,_=reader._sync(reader._get_sampled_curves("grid",[SamplingSpec(p.x,p.y),SamplingSpec(p.x,p.y,geometry=g)],mode))
+        m=chunks(store)
+        assert m["chunk_gets"] == m["unique_chunks"], m
         np.testing.assert_allclose(got,np.vstack([native_point,native_area]),rtol=0,atol=0,equal_nan=True)
         assert np.all(b)
-        print("CANDIDATE_NONFLOOR_NATIVE_PARITY",mode)
+        print("CANDIDATE_NONFLOOR_NATIVE_PARITY",mode,m)
+
+    # Both generic model factories follow the already-established WRI rule.
+    from physrisk.kernel.assets import Asset
+    from physrisk.kernel.vulnerability_model import VulnerabilityModel, DeterministicVulnerabilityModel
+    from physrisk.kernel.impact_distrib import ImpactType
+    class GenericModel(VulnerabilityModel):
+        def get_impact_curve(self, intensity_bin_centres, asset):
+            raise NotImplementedError
+    point_asset = Asset(latitude=r.y,longitude=r.x)
+    shape_asset = Asset(wkt_geometry=rect(30.25,30.25,34.75,34.75).wkt)
+    for model in [
+        GenericModel(hazard_type=RiverineInundation, indicator_id="flood_depth", impact_type=ImpactType.damage, impact_bin_edges=np.array([0.,1.]), buffer=1000),
+        DeterministicVulnerabilityModel(hazard_type=RiverineInundation, indicator_id="flood_depth", impact_type=ImpactType.damage, damage_curve_intensities=[0.,1.], damage_curve_impacts=[0.,1.],buffer=1000),
+    ]:
+        pp=model.get_data_requests(point_asset,scenario="ssp585",year=2030)
+        gg=model.get_data_requests(shape_asset,scenario="ssp585",year=2030)
+        assert pp.buffer==1000 and pp.geometry is None
+        assert gg.buffer is None and gg.geometry.equals(shape_asset.geometry)
+    print("C3_GENERIC_BUFFER_GEOMETRY_PASS")
+
+    # Public floor shape API and mixed floor sampling share the same plan.
+    # Use ordinary interior geometry to prove native reference parity.
+    tr=Affine(.01,0,-10,0,-.01,45)
+    entries=[("grid",(2,37,53),(1,8,11),tr,"EPSG:4326")]
+    p=world_point(tr,"EPSG:4326",10.75,10.75)
+    g=world_geometry(tr,"EPSG:4326",box(8.25,9.25,12.75,11.75))
+    reader=ZarrReader(store=make_store(entries))
+    async def legacy_floor():
+        z=await reader._get_array("grid")
+        n=len(reader.get_index_values(z)[0])
+        image,counts,selection=reader._max_curves_selection(z,n,[g],"floor")
+        data=await z.get_coordinate_selection(selection)
+        return reader._max_curves_from_data(data,image,counts,n,"floor")
+    legacy=reader._sync(legacy_floor())
+    native=reader.get_max_curves("grid",[g],"floor")[0]
+    np.testing.assert_array_equal(native,legacy)
+    print("C3_PUBLIC_FLOOR_PARITY_PASS")
+
+    # Drive the tiled executor directly on the project's delay/count store.
+    # This tests concurrency and cancellation without a huge allocation.
+    from tests.data.test_zarr_reader import slow_store_with_chunked_arrays
+    from physrisk.data.zarr_reader import _SpatialDependencyPlan, _tile_execute, configure_zarr_concurrency
+    configure_zarr_concurrency(max_chunks_in_flight=3)
+    slow=slow_store_with_chunked_arrays({"array":4})
+    slow.stats.delay_s=.02
+    reader=ZarrReader(slow)
+    async def tiled():
+        z=await reader._get_array("array")
+        plan=await asyncio.to_thread(_SpatialDependencyPlan.compile,reader,z,[SamplingSpec(20.,20.,geometry=box(1.,1.,39.,39.))],1,"floor")
+        return await _tile_execute(reader,z,plan.samples,1)
+    try:
+        np.testing.assert_array_equal(reader._sync(tiled()),[[1.]])
+        assert slow.stats.max_in_flight==3,slow.stats.max_in_flight
+        print("C3_TILE_EXISTING_LIMITER_PASS",slow.stats.max_in_flight)
+        slow.stats.delay_s=10.
+        async def cancel():
+            task=asyncio.create_task(reader._async(tiled()))
+            await asyncio.sleep(.2)
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                return
+            raise AssertionError("tiled read not cancelled")
+        asyncio.run(cancel())
+        assert slow.stats.cancelled.wait(5)
+        print("C3_TILE_CANCEL_PASS")
+    finally:
+        configure_zarr_concurrency()
 
     # Full native calculate_impacts, including custom vulnerability models.
     from research_phase5_integration import data_fixture, assets_for, get_run, compare

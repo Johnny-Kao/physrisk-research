@@ -9,7 +9,6 @@ from typing import (
 )
 
 import numpy as np
-from shapely import Point
 from typing_extensions import Protocol
 from zarr.storage import StoreLike
 
@@ -483,15 +482,7 @@ class CascadingHazardDataProvider:
             values, indices, units = await self._reader.get_max_curves_async(
                 concrete_path,
                 [
-                    (
-                        Point(longitude, latitude)
-                        if buffer == 0
-                        else Point(longitude, latitude).buffer(
-                            ZarrReader._get_equivalent_buffer_in_arc_degrees(
-                                latitude, buffer
-                            )
-                        )
-                    )
+                    SamplingSpec(longitude, latitude, buffer).shape()
                     for longitude, latitude in zip(longitudes, latitudes)
                 ],
                 self._interpolation,

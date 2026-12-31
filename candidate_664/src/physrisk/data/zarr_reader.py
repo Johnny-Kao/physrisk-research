@@ -165,6 +165,10 @@ class SamplingSpec:
     buffer: Optional[int] = None
     geometry: Optional[BaseGeometry] = None
 
+    def __post_init__(self):
+        if self.geometry is not None and self.buffer is not None:
+            raise ValueError("Cannot specify both geometry and buffer: buffer should be included in the geometry.")
+
     @property
     def point(self):
         return Point(self.longitude, self.latitude)
@@ -347,7 +351,7 @@ def _compile_points(reader, z, specs, n, interpolation):
 def _reduce_area(data, n):
     if not np.size(data):
         return np.full(n, np.nan)
-    return np.fmax.reduce(ZarrReader._handle_legacy_nans(data).reshape(-1, n), axis=0)
+    return np.fmax.reduce(np.asarray(data).reshape(-1, n), axis=0)
 
 
 def _area_selection(z, area, n):
@@ -359,35 +363,53 @@ def _area_selection(z, area, n):
     return ZarrReader._floor_selection(z.shape, np.vstack([xs, ys]), n)
 
 
-async def _union_execute(reader, z, plans, n):
-    selections = [
-        p.selection if isinstance(p, _PointPlan) else _area_selection(z, p, n)
-        for p in plans
-    ]
+def _encode_selections(z, selections):
     encoded = [
         np.ravel_multi_index(tuple(v.reshape(-1) for v in sel), z.shape)
         for sel in selections
     ]
     logical = np.concatenate(encoded) if encoded else np.empty(0, dtype=np.int64)
     unique, inverse = np.unique(logical, return_inverse=True)
+    return unique, inverse, [len(code) for code in encoded]
+
+
+async def _read_selections(z, selections):
+    """One coordinate selection for compatible logical dependencies."""
+    unique, inverse, sizes = await asyncio.to_thread(_encode_selections, z, selections)
     raw = (
         await z.get_coordinate_selection(np.unravel_index(unique, z.shape))
         if unique.size
         else np.empty(0)
     )
-    results = []
-    start = 0
-    for p, sel, code in zip(plans, selections, encoded):
-        stop = start + len(code)
-        data = raw[inverse[start:stop]].reshape(sel[0].shape)
-        if isinstance(p, _PointPlan):
+    return raw, inverse, np.cumsum([0, *sizes])
+
+
+def _selection_data(read, index, shape):
+    raw, inverse, offsets = read
+    return raw[inverse[offsets[index]:offsets[index + 1]]].reshape(shape)
+
+
+async def _union_execute(reader, z, plans, n):
+    selections = await asyncio.to_thread(
+        lambda: [
+            p.selection if isinstance(p, _PointPlan) else _area_selection(z, p, n)
+            for p in plans
+        ]
+    )
+    read = await _read_selections(z, selections)
+
+    def reduce():
+        results = []
+        for i, (p, selection) in enumerate(zip(plans, selections)):
+            raw = _selection_data(read, i, selection[0].shape)
             results.append(
-                reader._curves_from_data(data, p.image, p.bounds, n, p.mode)[0]
+                reader._curves_from_data(raw, p.image, p.bounds, n, p.mode)[0]
+                if isinstance(p, _PointPlan)
+                else _reduce_area(raw, n)
             )
-        else:
-            results.append(_reduce_area(data, n))
-        start = stop
-    return results
+        return results
+
+    return await asyncio.to_thread(reduce)
 
 
 async def _tile_execute(reader, z, plans, n):
@@ -411,23 +433,40 @@ async def _tile_execute(reader, z, plans, n):
             results[i] = np.full(n, np.nan)
             for tile in p.tiles:
                 area_ops[tile].append(i)
-    for tile in sorted(set(area_ops) | set(point_ops)):
-        y0, y1, x0, x1 = _tile_box(z, tile)
-        # Gather only area nodes actually within geometry before reading.
-        areas = []
-        for i in area_ops[tile]:
-            xs, ys = _cells_in_tile(z, plans[i], tile)
-            if xs.size:
-                areas.append((i, xs - x0, ys - y0))
-        pts = point_ops[tile]
-        if not areas and not pts:
-            continue
-        raw = np.asarray(await z.getitem((slice(None), slice(y0, y1), slice(x0, x1))))
-        for i, xs, ys in areas:
-            vals = reader._handle_legacy_nans(raw[:, ys, xs])
-            results[i] = np.fmax(results[i], np.fmax.reduce(vals, axis=1))
-        for i, pos, b, y, x in pts:
-            point_raw[i][pos] = raw[b, y - y0, x - x0]
+    tiles = sorted(set(area_ops) | set(point_ops))
+    # Bound decoded result memory while letting the existing codec limiter
+    # govern concurrent chunk I/O (no additional process-wide semaphore).
+    tile_bytes = max(1, n * cy * cx * np.dtype(z.dtype).itemsize)
+    window = max(1, min(_chunk_limiter.limit, (16 * 1024**2) // tile_bytes))
+
+    def prepare(batch):
+        jobs = []
+        for tile in batch:
+            y0, y1, x0, x1 = _tile_box(z, tile)
+            areas = []
+            for i in area_ops[tile]:
+                xs, ys = _cells_in_tile(z, plans[i], tile)
+                if xs.size:
+                    areas.append((i, xs - x0, ys - y0))
+            pts = point_ops[tile]
+            if areas or pts:
+                jobs.append((y0, y1, x0, x1, areas, pts))
+        return jobs
+
+    def reduce(jobs, arrays):
+        for (y0, _, x0, _, areas, pts), raw in zip(jobs, arrays):
+            for i, xs, ys in areas:
+                results[i] = np.fmax(results[i], _reduce_area(raw[:, ys, xs].T, n))
+            for i, pos, b, y, x in pts:
+                point_raw[i][pos] = raw[b, y - y0, x - x0]
+
+    for start in range(0, len(tiles), window):
+        jobs = await asyncio.to_thread(prepare, tiles[start:start + window])
+        arrays = await asyncio.gather(*(
+            z.getitem((slice(None), slice(y0, y1), slice(x0, x1)))
+            for y0, y1, x0, x1, _, _ in jobs
+        ))
+        await asyncio.to_thread(reduce, jobs, arrays)
     for i, p in enumerate(plans):
         if isinstance(p, _PointPlan):
             data = point_raw[i].reshape(p.selection[0].shape)
@@ -867,15 +906,12 @@ class ZarrReader:
         return index_values, index_units
 
     async def get_sampled_curves_async(self, set_id, specs, interpolation):
-        """Read mixed point and area operations together where supported.
-
-        Keep native point/area interpolation separate. For nonfloor areas the
-        legacy geometry reducer is retained; that path is not yet a shared
-        physical read.
-        """
+        """Read mixed point and area operations with shared physical dependencies."""
         return await self._async(self._get_sampled_curves(set_id, specs, interpolation))
 
     async def _get_sampled_curves(self, set_id, specs, interpolation):
+        if interpolation not in ("floor", "linear", "max", "min"):
+            raise ValueError("interpolation must have value 'floor', 'linear', 'max' or 'min'")
         if all(spec.is_point for spec in specs):
             return await self._get_curves(
                 set_id,
@@ -883,29 +919,6 @@ class ZarrReader:
                 np.asarray([s.latitude for s in specs]),
                 interpolation,
             )
-        if interpolation != "floor":
-            # Existing nonfloor area semantics are not changed by this candidate.
-            points = [i for i, s in enumerate(specs) if s.is_point]
-            areas = [i for i, s in enumerate(specs) if not s.is_point]
-            values, indices, units = await self._get_max_curves(
-                set_id,
-                [specs[i].shape() for i in areas],
-                interpolation,
-            )
-            out = np.empty((len(specs), len(indices)))
-            bounds = np.ones(len(specs), dtype=bool)
-            out[areas] = values
-            if points:
-                v, b, point_indices, point_units = await self._get_curves(
-                    set_id,
-                    np.asarray([specs[i].longitude for i in points]),
-                    np.asarray([specs[i].latitude for i in points]),
-                    interpolation,
-                )
-                if not np.array_equal(point_indices, indices) or point_units != units:
-                    raise ValueError("inconsistent sampling metadata")
-                out[points], bounds[points] = v, b
-            return out, bounds, indices, units
         z = await self._get_array(set_id)
         indices, _ = self.get_index_values(z)
         n = len(indices)
@@ -913,21 +926,47 @@ class ZarrReader:
             raise _UnsupportedSamplingError(
                 "expected index,y,x raster with matching index metadata"
             )
-        plan = await asyncio.to_thread(
-            _SpatialDependencyPlan.compile,
-            self,
-            z,
-            specs,
-            n,
-            interpolation,
+        if interpolation == "floor":
+            plan = await asyncio.to_thread(
+                _SpatialDependencyPlan.compile, self, z, specs, n, interpolation
+            )
+            values = np.asarray(await plan.execute(self, z, n))
+            bounds = plan.in_bounds
+        else:
+            values, bounds = await self._get_mixed_interpolated(z, specs, n, interpolation)
+        return values, bounds, np.asarray(indices), z.attrs.get("units", "default")
+
+    async def _get_mixed_interpolated(self, z, specs, n, interpolation):
+        # Reuse native fractional point and shape selection and reduction.
+        # The reducers differ, but their physical coordinate dependencies need not.
+        points = [i for i, s in enumerate(specs) if s.is_point]
+        areas = [i for i, s in enumerate(specs) if not s.is_point]
+        shapes, counts, area_selection = await asyncio.to_thread(
+            self._max_curves_selection, z, n,
+            [specs[i].shape() for i in areas], interpolation,
         )
-        values = await plan.execute(self, z, n)
-        return (
-            np.asarray(values),
-            plan.in_bounds,
-            np.asarray(indices),
-            z.attrs.get("units", "default"),
+        point_image, point_bounds, point_selection = await asyncio.to_thread(
+            self._curves_selection, z, n,
+            np.asarray([specs[i].longitude for i in points]),
+            np.asarray([specs[i].latitude for i in points]), interpolation,
+        ) if points else (None, None, None)
+        selections = [area_selection]
+        if point_selection is not None:
+            selections.append(point_selection)
+        read = await _read_selections(z, selections)
+        out = np.empty((len(specs), n))
+        bounds = np.ones(len(specs), dtype=bool)
+        out[areas] = await asyncio.to_thread(
+            self._max_curves_from_data, _selection_data(read, 0, area_selection[0].shape),
+            shapes, counts, n, interpolation
         )
+        if points:
+            out[points] = await asyncio.to_thread(
+                self._curves_from_data, _selection_data(read, 1, point_selection[0].shape),
+                point_image, point_bounds, n, interpolation
+            )
+            bounds[points] = point_bounds
+        return out, bounds
 
     def get_max_curves(
         self, set_id: str, shapes: Sequence[Polygon], interpolation: str = "floor"
@@ -954,6 +993,10 @@ class ZarrReader:
         return await self._async(self._get_max_curves(set_id, shapes, interpolation))
 
     async def _get_max_curves(self, set_id, shapes, interpolation):
+        if interpolation == "floor" and len(shapes):
+            specs = [SamplingSpec(0.0, 0.0, geometry=shape) for shape in shapes]
+            values, _, indices, units = await self._get_sampled_curves(set_id, specs, interpolation)
+            return values, indices, units
         if interpolation not in ["floor", "linear", "max", "min"]:
             raise ValueError(
                 "interpolation must have value 'floor', 'linear', 'max' or 'min"
