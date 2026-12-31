@@ -14,3 +14,14 @@ Script 66399d7cb3b714018d11778fdbdd719e887f61cc, workflow HEAD 536cbd2fa4d8cde2a
 
 ## Candidate architecture (not implemented)
 Reuse existing native model/provider interfaces. First plan outputs, then spatial/temporal dependencies, then explicit eligible financial/event execution plan (stable curve, static financial/insurance parameters ONLY under known purity contract, pack ordered aggregation routes), finally native-compatible consumers. Custom callback mutation/correlation/RNG sequence, nonlinear downtime, insurance net, contribution keys, cap order and FP order must be respected. Prefer native fallback; do not suppress returned quantities at direct API. For output-selective API, skip only proven unrequested drilldown. If high cost is simulation, extend prior guarded matrix research to supported insurance and downtime semantics, not simply duplicate full prototype or add more abstraction. If later observed benefit fails materiality, keep C3 and selective standalone improvements.
+
+## Completed attribution (CI 52966766374, 3/3 SUCCESS)
+
+| N | E | mode | total CPU s | Impact CPU s | simulation CPU s (share) | drilldown CPU s | VmHWM KiB |
+|---|---|---|---|---|---|---|---|
+| 2048 | 8000 | native | 60.357 | 8.611 | 46.938 (77.8%) | 2.516 | 536764 |
+| 2048 | 8000 | compact | 59.695 | 8.195 | 46.597 (78.1%) | 2.452 | 505952 |
+| 2048 | 2000 | native | 18.575 | 6.146 | 8.953 (48.2%) | 1.871 | 536560 |
+| 2048 | 2000 | compact | 18.615 | 6.097 | 9.148 (49.1%) | 1.757 | 505556 |
+
+All corresponding output counts identical (2048: 40960 impact rows, 30750 measures, 63330 quantities, 803 GETs), not fresh numerical equality at E=8000. No algorithm changes. 2048/2000 total difference +0.21%; 2048/8000 -1.10%; peak memory -5.78%/-5.74% single trial. Within compact 8000 run 78.1% simulation, 13.7% Impact, 4.1% drilldown, rest 4.1%. Separate profiler at 2048/2000: 1,684,592 Aggregator.aggregate calls, 565,006 broadcast_to calls, 280,608 claim_payment calls, 200,568 get_samples calls; profile timings inflated (75.90s vs 18.61s), use call frequency only. Aggregate path is repeated ordered route/quantity/contribution resolution inside batches; static immutable eligibility can be planned once, while event values must still be generated. Amdahl at 8000: halving simulation implies ~39.0% whole CPU saving, 1.34x simulation would be needed for 20% overall saving (ignoring extra overhead); eliminating all Impact can at most save 13.7%. At 2000 simulation ~49.1%, 2x simulation yields ~24.6%. Not a performance prediction. No more spatial-only optimization for full-system CPU. Need financial/event plan with exact native RNG, loss/cap/reduction and output semantics; prior fused prototype not eligible with insurance/downtime, so don't assume speedup. Current decision: attribution complete, implementation of extended financial plan remains Research only.
