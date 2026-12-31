@@ -13,3 +13,23 @@ Prototype deb404e2f1eb64d107512043b01681cc0eca749f with preparation fix 167dc00f
 
 ## Verified parity checkpoint (job 164234044008 SUCCESS)
 RNG replay test across widths 1/3/17, event batch 1/3/250/251, odd cached prefix and repeated consecutive batches, exact draws and generator end states. 64 assets, width 17, 1001 events, 1280 impact rows (1092 valid/188 missing), exact prior digest bdcb076c61135c9275025955793611f569469bad0367d1b16b928df9fbd82479. 25 logical batches/100 tile batches, max tile rows 17, amounts 136000 bytes, group buffers 84000 bytes. Four FullStore comparisons 402/381/426/405 quantities, 9/9/18/18 retained arrays exact including signed zero; arbitrary insurance callback native fallback 504 native call sequence unchanged. Three scale benchmarks running; no measured HWM or speed claim yet.
+
+## Final measured decision — CI 53039152249 4/4 SUCCESS
+Same compact D spatial/temporal/Impact baseline for all; only event kernel differs. Fresh independent worker per trial, rotated; exact digest including requested numerical results equal across all modes within each workload, counts unchanged. 2048 workloads two trials/mode, 8192 single representative diagnostic. No cross-job timing inference.
+
+| N | E | mode | trials | total CPU s | simulation CPU s | VmHWM KiB | max main amount bytes |
+|---|---:|---|---:|---:|---:|---:|---:|
+| 2048 | 2000 | native | 2 | 25.311198 | 12.088207 | 415972 | n/a |
+| 2048 | 2000 | planned | 2 | 19.659124 | 6.591229 | 437800 | 16008000 |
+| 2048 | 2000 | tile512 | 2 | 19.154116 | 6.225368 | 408148 | 4096000 |
+| 2048 | 2000 | tile128 | 2 | 19.242453 | 6.317204 | 394150 | 1024000 |
+| 2048 | 8000 | native | 2 | 44.330831 | 34.932813 | 416046 | n/a |
+| 2048 | 8000 | planned | 2 | 23.831784 | 14.379122 | 443154 | 16008000 |
+| 2048 | 8000 | tile512 | 2 | 24.537986 | 15.224891 | 403796 | 4096000 |
+| 8192 | 1000 | native | 1 | 48.590349 | 18.677966 | 846844 | n/a |
+| 8192 | 1000 | planned | 1 | 39.746959 | 10.321770 | 946192 | 64016000 |
+| 8192 | 1000 | tile512 | 1 | 41.267393 | 10.780443 | 765404 | 4096000 |
+
+2048/2000 tile512: CPU -24.33%, HWM -1.88% vs native; vs dense CPU -2.57%, HWM -6.77%. Tile128: CPU -23.98%, HWM -5.25% vs native, -9.97% vs dense HWM. 2048/8000 tile512: CPU -44.65%, HWM -2.94% vs native, +2.96% CPU/-8.88% HWM vs dense. 8192/1000 tile512: CPU -15.07%, HWM -9.62% vs native, +3.83% CPU/-19.11% HWM vs dense; only single trial/mode. Main array 16008000/64016000 bytes dense at 2048/8192, 4096000 at tile512 both scales (93.60% reduction at 8192); tile128 1024000 bytes, same logical batches. All tile runs max group bytes 84000 for three portfolios; no assumption for large G. 2048 counts 40960 impacts/30750 measures/63330 quantities/803 GETs, 8192 counts 163840/122910/252568/828. Exact digests 9a115b4f8f966dec8c9cbcb2a7680e12f0bba10a8c3b1bab7720d809018df76a; 79cea093b40e5aacfed4a17e31876254e69f8c277bbeece983d8092019096df8; 3721cdda15e77cc1081c157c5a84334b939d42d0f9a1251426c35719685a2ab5. All prior raw array/fallback smoke verified. No full raw event retention at scale. HWM includes outputs and static plan, not hard cap or total allocated bytes.
+
+Decision: G01–G05 scoped pass; G06 converged bounded event plan as preferred Research direction. 512 reasonable research default for event-heavy cases (not production threshold), 128 valid lower-scratch alternative. Preserve user priority finite memory; even 8192 diagnostic <20% CPU reduction remains useful because lower RSS. No need to chase dense speed or further local experiments. Next integrate explicit memory-budget accounting for global planning/input/outputs, avoid accumulating unnecessary outputs via API demand/streaming, investigate actual production workload and correlated severity semantics before adoption. O(N) metadata, requested group event buffers, full returned impact/quantity objects, real data I/O still unbounded by tile width; no million-asset feasibility claim. Existing prototype uses research source splice and explicit fixture finance/insurance scope, no production behavior or C3 changed. No Staging, upstream, M5, SOP changes.
