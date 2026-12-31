@@ -82,17 +82,19 @@ def compact_distribution(assets,model,selector,scenarios,years,last,chunk=128):
         for rows in pending.values():
             curve=rows[0][4]
             if type(curve) is CDFBasedVulnerabilityFunction:
-                e=np.stack([r[5] for r in rows]);p=np.stack([r[6] for r in rows])
-                w=weights(curve,e,p);op=np.diff(curve.cdf,axis=1)
-                q=w@op
-                for row,v in zip(rows,q):put(row,curve.impact,v)
+                # Keep native operation order, not mathematically equivalent reassociation.
+                # Portfolio tail summaries have discrete branches sensitive to rounding.
+                for row in rows:
+                    e,p=row[-2:]
+                    matrix=curve.prob_matrix_for_indicator_bins(e)
+                    put(row,curve.impact,matrix.T@p)
+                    stats["native_order_cells"]+=matrix.size
                 stats["cdf_rows"]+=len(rows)
-                stats["avoided_conditional_cells"]+=len(rows)*p.shape[1]*op.shape[1]
             else:
                 for row in rows:
                     e,p=row[-2:];b=curve.get_impact(e.copy())
-                    put(row,b,p)
-                    stats["avoided_conditional_cells"]+=len(p)**2
+                    put(row,b,np.eye(len(p)).T@p)
+                    stats["native_order_cells"]+=len(p)**2
                 stats["deterministic_rows"]+=len(rows)
         pending.clear()
 
@@ -226,7 +228,7 @@ def compare(a,b):
                 assert d.empty_reason==e.empty_reason;count["missing"]+=1;continue
             assert (d.hazard_type,d.hazard_indicator_id,d.impact_type,tuple(d.path))==(e.hazard_type,e.hazard_indicator_id,e.impact_type,tuple(e.path))
             np.testing.assert_array_equal(d.impact_bin_edges,e.impact_bin_edges)
-            close(d.probabilities,e.probabilities)
+            np.testing.assert_array_equal(d.probabilities,e.probabilities)
             np.testing.assert_array_equal(d.probabilities>0,e.probabilities>0)
             err=max(err,float(np.max(np.abs(d.probabilities-e.probabilities))))
             count["valid"]+=1
