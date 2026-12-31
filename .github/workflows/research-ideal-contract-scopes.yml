@@ -1,0 +1,32 @@
+name: Research D - contract scopes
+on:
+  push:
+    branches: [research/ideal-d-contract-scopes-20261231]
+    paths:
+      - research_ideal_contract_scopes.py
+      - .github/workflows/research-ideal-contract-scopes.yml
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          persist-credentials: false
+          path: research
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          repository: os-climate/physrisk
+          ref: e518908583dea7bf863e8d072ae8bb0fc5e92288
+          persist-credentials: false
+          path: upstream
+      - uses: astral-sh/setup-uv@v7
+      - name: Verify native semantic scopes and bounded deferred finalization
+        working-directory: upstream
+        run: |
+          test "$(git rev-parse HEAD)" = e518908583dea7bf863e8d072ae8bb0fc5e92288
+          uv sync --locked --python 3.12 --no-default-groups --group test
+          cp ../research/research_ideal_contract_scopes.py .
+          uv run --no-sync python -u research_ideal_contract_scopes.py
