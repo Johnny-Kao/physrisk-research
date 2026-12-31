@@ -1,0 +1,13 @@
+# Ideal D — incremental native dependency-group execution
+
+Research only. C3 / #664 remain parked. Exact upstream baseline e518908583dea7bf863e8d072ae8bb0fc5e92288, prior contract-scope proof CI 52926935426.
+
+## Hypothesis and decision criterion
+Existing calculate_impacts materializes every hazard response across all model/asset/scenario/year combinations before numeric consumers. Native PregeneratedHazardModel already independently groups requests by hazard/indicator/hint, so those entire groups can be physical scheduling units without changing within-group resource ownership or extrapolation scope. Consumer readiness is the intersection of its required groups; release a response only after its last consumer. A multi-indicator model (e.g. flood depth and protection standard) must wait for both. Do not split individual native groups, pool response instances, change native reducer or select a new resource. Use projected mean output only; full detail necessarily retains inputs. Reordering pure fixture consumers is opt-in, arbitrary models/selectors or custom provider callbacks stay on original path; native externally visible exception/callback ordering not proven for arbitrary plugins.
+
+Competing hypothesis: dependency plan metadata and loss of inter-group concurrent I/O overwhelm avoided response retention. Falsifiers: any output/path/missing-state difference, changed physical GET count, wrong custom fallback or no measurable peak RSS reduction. Distinguish response slot count from actual peak process RSS. Resource ownership and global temporal gates stay inside native provider, so prior contract-scope proof is respected without implementing custom temporal logic.
+
+## Experiment
+Actual native Zarr MemoryStore with counted physical chunk GETs, prior Phase 5 raster and overlapping-resource fixture; point-only path avoids original mixed-buffer defect. Exact native built-in model methods and same projected mean contract, not comparing detailed outputs to means. Three parity workloads: historical/future mixed, reversed group order with extrapolated years, single scenario; separate custom fallback. Benchmark 2,048 and 8,192 assets, three fresh subprocesses per mode in each job. Source data synthetic; no live S3, no correlated simulation, no strict memory bound. Native full group may still be large; request discovery and result list remain materialized. This is a first streaming boundary, not the ideal finished scheduler. If promising, next lower a native group to shared concrete source/chunk dependency DAG with semantic barriers and bounded waves, avoiding one-by-one latency and repeated conversions.
+
+CI 52927601530 workflow 83f0c5c5dfee091ee0a2f65fda6a1c9b3e3ab3bb.
