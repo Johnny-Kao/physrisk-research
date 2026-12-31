@@ -167,7 +167,9 @@ class SamplingSpec:
 
     def __post_init__(self):
         if self.geometry is not None and self.buffer is not None:
-            raise ValueError("Cannot specify both geometry and buffer: buffer should be included in the geometry.")
+            raise ValueError(
+                "Cannot specify both geometry and buffer: buffer should be included in the geometry."
+            )
 
     @property
     def point(self):
@@ -386,7 +388,7 @@ async def _read_selections(z, selections):
 
 def _selection_data(read, index, shape):
     raw, inverse, offsets = read
-    return raw[inverse[offsets[index]:offsets[index + 1]]].reshape(shape)
+    return raw[inverse[offsets[index] : offsets[index + 1]]].reshape(shape)
 
 
 async def _union_execute(reader, z, plans, n):
@@ -461,11 +463,13 @@ async def _tile_execute(reader, z, plans, n):
                 point_raw[i][pos] = raw[b, y - y0, x - x0]
 
     for start in range(0, len(tiles), window):
-        jobs = await asyncio.to_thread(prepare, tiles[start:start + window])
-        arrays = await asyncio.gather(*(
-            z.getitem((slice(None), slice(y0, y1), slice(x0, x1)))
-            for y0, y1, x0, x1, _, _ in jobs
-        ))
+        jobs = await asyncio.to_thread(prepare, tiles[start : start + window])
+        arrays = await asyncio.gather(
+            *(
+                z.getitem((slice(None), slice(y0, y1), slice(x0, x1)))
+                for y0, y1, x0, x1, _, _ in jobs
+            )
+        )
         await asyncio.to_thread(reduce, jobs, arrays)
     for i, p in enumerate(plans):
         if isinstance(p, _PointPlan):
@@ -911,7 +915,9 @@ class ZarrReader:
 
     async def _get_sampled_curves(self, set_id, specs, interpolation):
         if interpolation not in ("floor", "linear", "max", "min"):
-            raise ValueError("interpolation must have value 'floor', 'linear', 'max' or 'min'")
+            raise ValueError(
+                "interpolation must have value 'floor', 'linear', 'max' or 'min'"
+            )
         if all(spec.is_point for spec in specs):
             return await self._get_curves(
                 set_id,
@@ -933,7 +939,9 @@ class ZarrReader:
             values = np.asarray(await plan.execute(self, z, n))
             bounds = plan.in_bounds
         else:
-            values, bounds = await self._get_mixed_interpolated(z, specs, n, interpolation)
+            values, bounds = await self._get_mixed_interpolated(
+                z, specs, n, interpolation
+            )
         return values, bounds, np.asarray(indices), z.attrs.get("units", "default")
 
     async def _get_mixed_interpolated(self, z, specs, n, interpolation):
@@ -942,14 +950,24 @@ class ZarrReader:
         points = [i for i, s in enumerate(specs) if s.is_point]
         areas = [i for i, s in enumerate(specs) if not s.is_point]
         shapes, counts, area_selection = await asyncio.to_thread(
-            self._max_curves_selection, z, n,
-            [specs[i].shape() for i in areas], interpolation,
+            self._max_curves_selection,
+            z,
+            n,
+            [specs[i].shape() for i in areas],
+            interpolation,
         )
-        point_image, point_bounds, point_selection = await asyncio.to_thread(
-            self._curves_selection, z, n,
-            np.asarray([specs[i].longitude for i in points]),
-            np.asarray([specs[i].latitude for i in points]), interpolation,
-        ) if points else (None, None, None)
+        point_image, point_bounds, point_selection = (
+            await asyncio.to_thread(
+                self._curves_selection,
+                z,
+                n,
+                np.asarray([specs[i].longitude for i in points]),
+                np.asarray([specs[i].latitude for i in points]),
+                interpolation,
+            )
+            if points
+            else (None, None, None)
+        )
         selections = [area_selection]
         if point_selection is not None:
             selections.append(point_selection)
@@ -957,13 +975,21 @@ class ZarrReader:
         out = np.empty((len(specs), n))
         bounds = np.ones(len(specs), dtype=bool)
         out[areas] = await asyncio.to_thread(
-            self._max_curves_from_data, _selection_data(read, 0, area_selection[0].shape),
-            shapes, counts, n, interpolation
+            self._max_curves_from_data,
+            _selection_data(read, 0, area_selection[0].shape),
+            shapes,
+            counts,
+            n,
+            interpolation,
         )
         if points:
             out[points] = await asyncio.to_thread(
-                self._curves_from_data, _selection_data(read, 1, point_selection[0].shape),
-                point_image, point_bounds, n, interpolation
+                self._curves_from_data,
+                _selection_data(read, 1, point_selection[0].shape),
+                point_image,
+                point_bounds,
+                n,
+                interpolation,
             )
             bounds[points] = point_bounds
         return out, bounds
@@ -995,7 +1021,9 @@ class ZarrReader:
     async def _get_max_curves(self, set_id, shapes, interpolation):
         if interpolation == "floor" and len(shapes):
             specs = [SamplingSpec(0.0, 0.0, geometry=shape) for shape in shapes]
-            values, _, indices, units = await self._get_sampled_curves(set_id, specs, interpolation)
+            values, _, indices, units = await self._get_sampled_curves(
+                set_id, specs, interpolation
+            )
             return values, indices, units
         if interpolation not in ["floor", "linear", "max", "min"]:
             raise ValueError(
