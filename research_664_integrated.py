@@ -1,0 +1,158 @@
+"""Decision harness for direct #664 integration; candidate is native class, A is a research comparator."""
+import asyncio
+from collections import defaultdict
+import hashlib
+import json
+import resource as unix_resource
+import statistics
+import subprocess
+import sys
+import time
+
+import numpy as np
+from affine import Affine
+from shapely.geometry import box
+from physrisk.data.pregenerated_hazard_model import ZarrHazardModel
+from physrisk.data.scenario_year_resolution import resolve_exact_year, InterpolatedYearResolver
+from physrisk.data.zarr_reader import ZarrReader, SamplingSpec
+from physrisk.kernel.hazards import RiverineInundation
+from research_spatial_provider import ResearchModel, Selector, resource, req, signature, event, store_for, verify
+from research_spatial_sampling import chunks, xy, rect
+from research_spatial_general import bench_inputs, make_store, world_point, world_geometry, expected_band, general_plan
+
+# A is the prior shape-list interpretation, not Joe's final implementation.
+# Restore its former grouping only on the research subclass, since the
+# production candidate deliberately preserves scalar buffers for custom providers.
+async def comparator_batch(self, requests):
+    groups = defaultdict(list)
+    for r in requests:
+        groups[(r.hazard_type, r.indicator_id, r.hint.group_key() if r.hint else None)].append(r)
+    results = await asyncio.gather(*(
+        self._get_batch_data(hazard_type, indicator, batch[0].hint, batch)
+        for (hazard_type, indicator, _), batch in groups.items()
+    ))
+    return {r: value for group in results for r, value in group.items()}
+
+ResearchModel._get_hazard_data_in_batches = comparator_batch
+
+def model_for(store, resources, mode="candidate", resolver=resolve_exact_year):
+    opts = dict(resource_selector=Selector(resources), scenario_year_resolver=resolver, store=store)
+    if mode == "candidate":
+        return ZarrHazardModel(**opts)
+    return ResearchModel(**opts, mode=mode)
+
+def run(store, resources, requests, mode="candidate", resolver=resolve_exact_year):
+    model = model_for(store, resources, mode, resolver)
+    t, c = time.perf_counter(), time.process_time()
+    answers = model.get_hazard_data(requests)
+    elapsed, cpu = time.perf_counter()-t, time.process_time()-c
+    result = [signature(answers[r]) for r in requests]
+    return result, dict(wall_s=elapsed, cpu_s=cpu, peak_rss_kib=unix_resource.getrusage(unix_resource.RUSAGE_SELF).ru_maxrss, **chunks(store))
+
+def oracles():
+    # Same coordinate, independent radii and two geometries.
+    raster = np.stack([100*np.indices((64,64))[0] + np.indices((64,64))[1] + b*10000 for b in range(2)]).astype(np.float32)
+    p = xy(10.5,10.5)
+    requests = [req(p), req(p,buffer=0), req(p,buffer=500),
+                req(p,geometry=rect(8.25,9.25,12.75,11.75)),
+                req(p,geometry=rect(9.25,8.25,11.75,12.75))]
+    rs=[resource("grid",{"ssp585":[2030]})]
+    entries=[("grid/ssp585_2030",0,raster,"m")]
+    expected=[event((x,x+10000),"grid") for x in [1010,1010,1511,1112,1211]]
+    for order in (requests, requests[::-1]):
+        got, measurements=run(store_for(entries),rs,order)
+        verify("CANDIDATE_MIXED",got,expected if order is requests else expected[::-1])
+        assert measurements["chunk_gets"] == measurements["unique_chunks"], measurements
+        print("CANDIDATE_MIXED_READS",json.dumps(measurements))
+    # Missing legacy values: area and point both normalize sentinel.
+    missing=raster.copy()
+    missing[:,10,10]=-9999
+    got,_=run(store_for([("grid/ssp585_2030",0,missing,"m")]),rs,
+              [req(p),req(p,geometry=rect(9.75,9.75,10.25,10.25))])
+    verify("CANDIDATE_NODATA",got,[event((0.,),"grid",(100,))]*2)
+    # Legacy third-party provider gets scalar buffers; never new keywords.
+    native = model_for(store_for(entries), rs)
+    delegate = native.hazard_data_providers[RiverineInundation]
+    class LegacyProvider:
+        def __init__(self): self.buffers=[]
+        async def get_data(self, longitudes, latitudes, *, indicator_id, scenarios, years, hint=None, buffer=None):
+            self.buffers.append(buffer)
+            return await delegate.get_data(longitudes,latitudes,indicator_id=indicator_id,scenarios=scenarios,years=years,hint=hint,buffer=buffer)
+    legacy=LegacyProvider()
+    native.hazard_data_providers[RiverineInundation]=legacy
+    old=native.get_hazard_data(requests[:3])
+    assert [signature(old[r]) for r in requests[:3]]==expected[:3]
+    assert set(legacy.buffers)=={None,0,500},legacy.buffers
+    print("CUSTOM_PROVIDER_SCALAR_CONTRACT_PASS")
+    # Cross-scenario fallback MUST remain the existing batch ownership policy.
+    rs=[resource("regional",{"ssp245":[2030]}),resource("wide",{"ssp245":[2030],"ssp585":[2030]})]
+    entries=[("regional/ssp245_2030",0,10,"m"),("wide/ssp245_2030",32,100,"m"),("wide/ssp585_2030",32,200,"m")]
+    p,q=xy(40.5,10.5),xy(80.5,10.5)
+    requests=[req(p,"ssp245",geometry=rect(38.25,9.25,42.75,11.75)),req(p,"ssp585"),req(q,"ssp585")]
+    got,_=run(store_for(entries),rs,requests)
+    verify("CANDIDATE_LEGACY_CASCADE",got,[event((10.,10.),"regional"),("failed","out of bounds"),event((200.,200.),"wide")])
+    # Max each source year first, then interpolate. Shared sources must not multiply reads.
+    early=np.zeros((2,64,64),dtype=np.float32); late=early.copy()
+    early[:,10,10]=[10,20]; late[:,10,12]=[10,20]
+    rs=[resource("time",{"ssp585":[2030,2050]})]
+    entries=[("time/ssp585_2030",0,early,"m"),("time/ssp585_2050",0,late,"m")]
+    p=xy(10.5,10.5); g=rect(9.25,9.25,12.75,11.75)
+    rr=[req(p,year=2040,geometry=g),req(p,year=2040)]
+    got,m=run(store_for(entries),rs,rr,resolver=InterpolatedYearResolver())
+    verify("CANDIDATE_TEMPORAL_ORDER",got,[event((10.,20.),"time"),event((5.,10.),"time")])
+    assert m["chunk_gets"] == m["unique_chunks"], m
+    # Rotated raster independent oracle.
+    tr=Affine(250,20,4321000,10,-250,3210000); crs="EPSG:3035"
+    entries=[("grid",(5,47,61),(2,9,12),tr,crs)]
+    p=world_point(tr,crs,10.5,10.5); g=world_geometry(tr,crs,box(8.25,9.25,12.75,11.75))
+    reader=ZarrReader(store=make_store(entries))
+    v,b,_,_=reader._sync(reader._get_sampled_curves("grid",[SamplingSpec(p.x,p.y),SamplingSpec(p.x,p.y,geometry=g)],"floor"))
+    np.testing.assert_allclose(v,[expected_band(5,10010),expected_band(5,11012)],atol=.02,rtol=0)
+    assert np.all(b)
+    print("CANDIDATE_ROTATED_ORACLE_PASS")
+    # Full native calculate_impacts, including custom vulnerability models.
+    from research_phase5_integration import data_fixture, assets_for, get_run, compare
+    resources,entries=data_fixture()
+    assets=assets_for(128,True)
+    reference,rm=get_run(assets,resources,entries,True,"union","details")
+    candidate,cm=get_run(assets,resources,entries,True,"native","details")
+    counts,error=compare(reference,candidate,"details")
+    assert rm["logical_requests"]==cm["logical_requests"] and cm["custom_calls"]==rm["custom_calls"]>0
+    print("CANDIDATE_FULL_PIPELINE",json.dumps(dict(counts=counts,max_mean_error=error,reference=rm,candidate=cm)))
+    print("CANDIDATE_CORRECTNESS_PASS")
+
+def benchmark_one(workload,mode):
+    entries,specs=bench_inputs(workload)
+    entries=[("bench/ssp585_2030",*entries[0][1:])]
+    requests=[req(s.point,geometry=s.geometry,buffer=s.buffer) for s in specs]
+    rs=[resource("bench",{"ssp585":[2030]})]
+    got,m=run(make_store(entries),rs,requests,mode)
+    assert all(x[0]=="event" for x in got),got[:2]
+    digest=hashlib.sha256(json.dumps(got,sort_keys=True).encode()).hexdigest()
+    print("BENCH_WORKER "+json.dumps(dict(workload=workload,mode=mode,n=len(requests),digest=digest,**m)),flush=True)
+
+def benchmark():
+    for workload in ("4096_mixed","large_shape"):
+        rows=[]
+        for trial in range(3):
+            modes=("A","candidate") if trial%2==0 else ("candidate","A")
+            for mode in modes:
+                cp=subprocess.run([sys.executable,__file__,"--worker",workload,mode],capture_output=True,text=True,check=True)
+                r=json.loads(next(l for l in cp.stdout.splitlines() if l.startswith("BENCH_WORKER ")).split(" ",1)[1])
+                rows.append(r)
+                print("BENCH_RAW",json.dumps(r),flush=True)
+        assert len({r["digest"] for r in rows})==1, rows
+        for mode in ("A","candidate"):
+            mm=[r for r in rows if r["mode"]==mode]
+            med={k:statistics.median(r[k] for r in mm) for k in ("cpu_s","wall_s","peak_rss_kib","chunk_gets","unique_chunks")}
+            print("BENCH_MEDIAN",json.dumps(dict(workload=workload,mode=mode,n=mm[0]["n"],**med)),flush=True)
+        assert all(r["chunk_gets"] == r["unique_chunks"] for r in rows if r["mode"]=="candidate"),rows
+    print("CANDIDATE_BENCH_PASS",flush=True)
+
+if __name__=="__main__":
+    if len(sys.argv)>1 and sys.argv[1]=="--worker":
+        benchmark_one(sys.argv[2],sys.argv[3])
+    elif len(sys.argv)>1 and sys.argv[1]=="--benchmark":
+        benchmark()
+    else:
+        oracles()

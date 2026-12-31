@@ -1,0 +1,49 @@
+name: Research — 664 direct spatial integration
+on:
+  push:
+    branches: [research/664-integrated-sampling-20261231]
+    paths:
+      - 'candidate_664/**'
+      - 'research_664_integrated.py'
+      - '.github/workflows/research-664-integrated.yml'
+permissions:
+  contents: read
+env:
+  OPENBLAS_NUM_THREADS: "1"
+  OMP_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"
+jobs:
+  candidate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          persist-credentials: false
+          path: research
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          repository: os-climate/physrisk
+          ref: dda6a46f1ea17c6fd5f820b5e6560a14b8826393
+          persist-credentials: false
+          path: upstream
+      - uses: astral-sh/setup-uv@v7
+      - name: Exact baseline and actual three-module candidate
+        working-directory: upstream
+        run: |
+          test "$(git rev-parse HEAD)" = dda6a46f1ea17c6fd5f820b5e6560a14b8826393
+          uv sync --locked --python 3.12 --no-default-groups --group test
+          cp ../research/candidate_664/src/physrisk/data/*.py src/physrisk/data/
+          git diff --stat
+          git diff --check
+          cp ../research/research_spatial_{sampling,provider,sparse,general}.py .
+          cp ../research/research_typed_execution.py ../research/research_phase5_integration.py ../research/research_664_integrated.py .
+      - name: Existing data regression suite
+        working-directory: upstream
+        run: uv run --no-sync pytest tests/data/test_data_retrieval.py -q
+      - name: Direct candidate oracles and native calculate_impacts
+        working-directory: upstream
+        run: uv run --no-sync python -u research_664_integrated.py
+      - name: Matched outputs, CPU, RSS and physical reads
+        working-directory: upstream
+        run: uv run --no-sync python -u research_664_integrated.py --benchmark
