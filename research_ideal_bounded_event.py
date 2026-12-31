@@ -25,7 +25,8 @@ def partition_curves(curves,global_indices,width,count):
 class RouteSlice:
     def __init__(self,route,lo,hi):
         self.ids=route.ids[lo:hi]
-        first=route.first[(route.first>=lo)&(route.first<hi)]-lo
+        a,b=np.searchsorted(route.first,[lo,hi])
+        first=route.first[a:b]-lo
         rest=np.ones(hi-lo,dtype=bool);rest[first]=False
         self.first=first;self.rest=np.flatnonzero(rest)
     def add(self,out,x):
@@ -57,6 +58,7 @@ class TiledEventPlan(ep.EventPlan):
             dc=partition_curves(p.damage,p.ii,w,nt)
             rc=partition_curves(p.disruption,p.ii,w,nt)
             tc=partition_curves(p.downtime,p.ii,w,nt)
+            first_mask=np.zeros(len(p.ii),dtype=bool);first_mask[p.first_local]=True
             for k,(lo,hi,_,pairs) in enumerate(self.tiles):
                 a,b=ends[k:k+2]
                 if a==b:continue
@@ -65,7 +67,7 @@ class TiledEventPlan(ep.EventPlan):
                 s.tiv=p.tiv[a:b];s.rev=p.rev[a:b]
                 s.damage=dc[k];s.disruption=rc[k];s.downtime=tc[k]
                 if p.ins is not None:s.ins=[tuple(x[a:b] for x in vals) for vals in p.ins]
-                f=np.isin(p.ii[a:b],p.first)
+                f=first_mask[a:b]
                 s.first=s.ii[f];s.first_local=np.flatnonzero(f)
                 s.later=s.ii[~f];s.later_local=np.flatnonzero(~f)
                 pairs.append((h,s,RouteSlice(p.routes,a,b)))
