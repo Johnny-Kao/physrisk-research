@@ -6,6 +6,7 @@ on:
       - 'candidate_664/**'
       - 'research_664_integrated.py'
       - 'research_664_c3_compare.py'
+      - 'research_legacy_shape.py'
       - '.github/workflows/research-664-c3.yml'
 permissions:
   contents: read
@@ -30,22 +31,21 @@ jobs:
           persist-credentials: false
           path: upstream
       - uses: astral-sh/setup-uv@v7
-      - name: Exact baseline and C2/C3 overlays
+      - name: Exact baseline and pre-cleanup/final C3 overlays
         working-directory: upstream
         run: |
           test "$(git rev-parse HEAD)" = dda6a46f1ea17c6fd5f820b5e6560a14b8826393
           uv sync --locked --python 3.12 --no-default-groups --group test
-          mkdir -p /tmp/c2/src/physrisk/{data,kernel}
-          for f in pregenerated_hazard_model hazard_data_provider zarr_reader; do
-            git -C ../research show 08e4aea02776d3c4b4f9026771b252990ed4aca8:candidate_664/src/physrisk/data/$f.py > /tmp/c2/src/physrisk/data/$f.py
+          mkdir -p /tmp/c3before/src/physrisk/{data,kernel}
+          for f in data/pregenerated_hazard_model data/hazard_data_provider data/zarr_reader kernel/vulnerability_model; do
+            git -C ../research show 9829673fc23c3913b37bfa3c6aff2ecc226bb58b:candidate_664/src/physrisk/$f.py > /tmp/c3before/src/physrisk/$f.py
           done
-          cp src/physrisk/kernel/vulnerability_model.py /tmp/c2/src/physrisk/kernel/
-          git -C ../research show 08e4aea02776d3c4b4f9026771b252990ed4aca8:research_664_integrated.py > research_664_integrated_c2.py
+          git -C ../research show 9829673fc23c3913b37bfa3c6aff2ecc226bb58b:research_664_integrated.py > research_664_integrated_c3before.py
           cp -r ../research/candidate_664/src/physrisk/* src/physrisk/
           git diff --stat
           git diff --check
           cp ../research/research_spatial_{sampling,provider,sparse,general}.py .
-          cp ../research/research_typed_execution.py ../research/research_phase5_integration.py ../research/research_664_integrated.py ../research/research_664_c3_compare.py .
+          cp ../research/research_typed_execution.py ../research/research_phase5_integration.py ../research/research_664_integrated.py ../research/research_664_c3_compare.py ../research/research_legacy_shape.py .
       - name: Native lint and format preparation
         working-directory: upstream
         run: |
@@ -73,6 +73,6 @@ jobs:
       - name: C3 contract oracles and native calculate_impacts
         working-directory: upstream
         run: uv run --no-sync python -u research_664_integrated.py
-      - name: Paired same-run A/C2/C3 benchmark
+      - name: Paired same-run A/C3-before/C3-final benchmark
         working-directory: upstream
         run: uv run --no-sync python -u research_664_c3_compare.py

@@ -16,6 +16,7 @@ from physrisk.data.pregenerated_hazard_model import ZarrHazardModel
 from physrisk.data.scenario_year_resolution import resolve_exact_year, InterpolatedYearResolver
 from physrisk.data.zarr_reader import ZarrReader, SamplingSpec
 from physrisk.kernel.hazards import RiverineInundation
+from research_legacy_shape import legacy_max_curves_selection, legacy_max_curves_from_data
 from research_spatial_provider import ResearchModel, Selector, resource, req, signature, event, store_for, verify
 from research_spatial_sampling import chunks, xy, rect
 from research_spatial_general import bench_inputs, make_store, world_point, world_geometry, expected_band, general_plan
@@ -46,9 +47,9 @@ def model_for(store, resources, mode="candidate", resolver=resolve_exact_year):
             async def execute():
                 z = await reader._get_array(set_id)
                 indices, _ = reader.get_index_values(z)
-                image, counts, selection = await asyncio.to_thread(reader._max_curves_selection, z, len(indices), shapes, interpolation)
+                image, counts, selection = await asyncio.to_thread(legacy_max_curves_selection, z, len(indices), shapes, interpolation)
                 data = await z.get_coordinate_selection(selection)
-                values = await asyncio.to_thread(reader._max_curves_from_data, data, image, counts, len(indices), interpolation)
+                values = await asyncio.to_thread(legacy_max_curves_from_data, data, image, counts, len(indices), interpolation)
                 return values, np.asarray(indices), z.attrs.get("units", "default")
             return await reader._async(execute())
         reader.get_max_curves_async = legacy_shape_read
@@ -175,6 +176,13 @@ def oracles():
         reader=ZarrReader(store=store)
         native_point=reader.get_curves("grid",np.array([p.x]),np.array([p.y]),mode)[0]
         native_area=reader.get_max_curves("grid",[g],mode)[0]
+        async def legacy_interpolated():
+            z=await reader._get_array("grid")
+            n=len(reader.get_index_values(z)[0])
+            image,counts,selection=legacy_max_curves_selection(z,n,[g],mode)
+            data=await z.get_coordinate_selection(selection)
+            return legacy_max_curves_from_data(data,image,counts,n,mode)
+        np.testing.assert_allclose(native_area,reader._sync(legacy_interpolated()),rtol=0,atol=0,equal_nan=True)
         store.chunk_gets.clear()
         got,b,_,_=reader._sync(reader._get_sampled_curves("grid",[SamplingSpec(p.x,p.y),SamplingSpec(p.x,p.y,geometry=g)],mode))
         m=chunks(store)
@@ -214,13 +222,38 @@ def oracles():
     async def legacy_floor():
         z=await reader._get_array("grid")
         n=len(reader.get_index_values(z)[0])
-        image,counts,selection=reader._max_curves_selection(z,n,[g],"floor")
+        image,counts,selection=legacy_max_curves_selection(z,n,[g],"floor")
         data=await z.get_coordinate_selection(selection)
-        return reader._max_curves_from_data(data,image,counts,n,"floor")
+        return legacy_max_curves_from_data(data,image,counts,n,"floor")
     legacy=reader._sync(legacy_floor())
     native=reader.get_max_curves("grid",[g],"floor")[0]
     np.testing.assert_array_equal(native,legacy)
     print("C3_PUBLIC_FLOOR_PARITY_PASS")
+
+    # Empty shape lists previously failed at the coordinate selector, rather
+    # than returning a fabricated zero-risk result. Preserve exception type,
+    # including the original dataset validation order and no chunk reads.
+    empty_store=make_store(entries)
+    empty_reader=ZarrReader(store=empty_store)
+    import pytest
+    async def legacy_empty(mode):
+        z=await empty_reader._get_array("grid")
+        n=len(empty_reader.get_index_values(z)[0])
+        return legacy_max_curves_selection(z,n,[],mode)
+    for mode in ("floor","linear","max","min"):
+        with pytest.raises(IndexError):
+            empty_reader._sync(legacy_empty(mode))
+        with pytest.raises(IndexError):
+            empty_reader.get_max_curves("grid",[],mode)
+        with pytest.raises(IndexError):
+            asyncio.run(empty_reader.get_max_curves_async("grid",[],mode))
+    with pytest.raises(ValueError):
+        empty_reader.get_max_curves("grid",[],"invalid")
+    with pytest.raises(KeyError):
+        empty_reader.get_max_curves("missing",[],"floor")
+    assert chunks(empty_store)["chunk_gets"]==0,chunks(empty_store)
+    print("C3_EMPTY_SHAPE_CONTRACT_PASS")
+
 
     # Drive the tiled executor directly on the project's delay/count store.
     # This tests concurrency and cancellation without a huge allocation.

@@ -954,7 +954,6 @@ class ZarrReader:
             z,
             n,
             [specs[i].shape() for i in areas],
-            interpolation,
         )
         point_image, point_bounds, point_selection = (
             await asyncio.to_thread(
@@ -1019,21 +1018,28 @@ class ZarrReader:
         return await self._async(self._get_max_curves(set_id, shapes, interpolation))
 
     async def _get_max_curves(self, set_id, shapes, interpolation):
-        if interpolation == "floor" and len(shapes):
+        if interpolation not in ["floor", "linear", "max", "min"]:
+            raise ValueError(
+                "interpolation must have value 'floor', 'linear', 'max' or 'min'"
+            )
+        if not len(shapes):
+            # Preserve the former empty-selection exception without invoking
+            # the retired floor selector.
+            z = await self._get_array(set_id)
+            self.get_index_values(z)
+            self._get_spatial_metadata(z)
+            raise IndexError("cannot select curves for an empty shape list")
+        if interpolation == "floor":
             specs = [SamplingSpec(0.0, 0.0, geometry=shape) for shape in shapes]
             values, _, indices, units = await self._get_sampled_curves(
                 set_id, specs, interpolation
             )
             return values, indices, units
-        if interpolation not in ["floor", "linear", "max", "min"]:
-            raise ValueError(
-                "interpolation must have value 'floor', 'linear', 'max' or 'min"
-            )
         z = await self._get_array(set_id)
         # in the case of acute risks, index_values will contain the return periods
         index_values, _ = self.get_index_values(z)
         image_coords, points_per_shape, selection = await asyncio.to_thread(
-            self._max_curves_selection, z, len(index_values), shapes, interpolation
+            self._max_curves_selection, z, len(index_values), shapes
         )
         data = await z.get_coordinate_selection(selection)
         curves_max = await asyncio.to_thread(
@@ -1052,10 +1058,8 @@ class ZarrReader:
         z: Union[AsyncArray, ArrayInfo],
         n_index: int,
         shapes: Sequence[Polygon],
-        interpolation: str,
     ):
-        """Image coordinates of the points sampled in each shape, the number of points
-        per shape, and the coordinate selection to read for them."""
+        """Fractional image coordinates, point counts per shape and read selection."""
         transform, crs = ZarrReader._get_spatial_metadata(z)
 
         if crs.lower() != "epsg:4326":
@@ -1068,11 +1072,10 @@ class ZarrReader:
             affinity.affine_transform(shape, matrix) for shape in shapes
         ]
 
-        pixel_offset = 0.5 if interpolation != "floor" else 0.0
         multipoints = [
             MultiPoint(
                 [
-                    (x - pixel_offset, y - pixel_offset)
+                    (x - 0.5, y - 0.5)
                     for x in range(
                         int(np.floor(shape.bounds[0])),
                         int(np.ceil(shape.bounds[2])) + 1,
@@ -1101,39 +1104,26 @@ class ZarrReader:
             for point in multipoints
         ]
 
-        if interpolation == "floor":
-            image_coords = np.floor(
-                np.array(
-                    [
-                        [point.x, point.y]
-                        for multipoint in multipoints
-                        for point in multipoint.geoms
-                    ]
-                ).transpose()
-            ).astype(int)
-            image_coords[0, :] %= z.shape[2]
-            selection = ZarrReader._floor_selection(z.shape, image_coords, n_index)
-        else:
-            multipoints = [
-                multipoint.union(
-                    transformed_shape
-                    if isinstance(transformed_shape, Point)
-                    else MultiPoint(transformed_shape.exterior.coords)
-                )
-                for transformed_shape, multipoint in zip(
-                    transformed_shapes, multipoints
-                )
-            ]
-            image_coords = np.array(
-                [
-                    [point.x, point.y]
-                    for multipoint in multipoints
-                    for point in multipoint.geoms
-                ]
-            ).transpose()
-            selection = ZarrReader._frac_coordinates_selection(
-                z.shape, image_coords, n_index
+        multipoints = [
+            multipoint.union(
+                transformed_shape
+                if isinstance(transformed_shape, Point)
+                else MultiPoint(transformed_shape.exterior.coords)
             )
+            for transformed_shape, multipoint in zip(
+                transformed_shapes, multipoints
+            )
+        ]
+        image_coords = np.array(
+            [
+                [point.x, point.y]
+                for multipoint in multipoints
+                for point in multipoint.geoms
+            ]
+        ).transpose()
+        selection = ZarrReader._frac_coordinates_selection(
+            z.shape, image_coords, n_index
+        )
 
         points_per_shape = [len(multipoint.geoms) for multipoint in multipoints]
         return image_coords, points_per_shape, selection
@@ -1146,12 +1136,9 @@ class ZarrReader:
         n_index: int,
         interpolation: str,
     ) -> np.ndarray:
-        if interpolation == "floor":
-            curves = data.reshape(image_coords.shape[1], n_index)
-        else:
-            curves = ZarrReader._interpolate_frac_coordinates(
-                data, image_coords, interpolation
-            )
+        curves = ZarrReader._interpolate_frac_coordinates(
+            data, image_coords, interpolation
+        )
         points_per_shape_cumulated = np.cumsum(points_per_shape)
         return np.array(
             [
