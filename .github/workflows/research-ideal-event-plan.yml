@@ -1,0 +1,77 @@
+name: Research D - ordered financial event plan
+on:
+  push:
+    branches: [research/ideal-d-event-plan-20261231]
+    paths: [research_ideal_event_plan.py, research_ideal_event_plan_bench.py, .github/workflows/research-ideal-event-plan.yml]
+permissions:
+  contents: read
+env:
+  OPENBLAS_NUM_THREADS: "1"
+  OMP_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"
+  PYTHONHASHSEED: "0"
+jobs:
+  parity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          persist-credentials: false
+          path: research
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          repository: os-climate/physrisk
+          ref: e518908583dea7bf863e8d072ae8bb0fc5e92288
+          persist-credentials: false
+          path: upstream
+      - uses: astral-sh/setup-uv@v7
+      - name: Exact baseline
+        working-directory: upstream
+        run: |
+          test "$(git rev-parse HEAD)" = e518908583dea7bf863e8d072ae8bb0fc5e92288
+          uv sync --locked --python 3.12 --no-default-groups --group test
+          cp ../research/research_spatial_{sampling,provider,sparse,general}.py .
+          cp ../research/research_typed_execution.py ../research/research_phase5_integration.py ../research/research_ideal_consumer_lifetime.py ../research/research_ideal_packed_waves.py ../research/research_ideal_direct_operators.py ../research/research_ideal_compact_incidence.py ../research/research_ideal_portfolio_integration.py ../research/research_ideal_convergence.py ../research/research_ideal_event_plan.py ../research/research_ideal_event_plan_bench.py .
+      - name: Exact event results and native fallback
+        working-directory: upstream
+        run: uv run --no-sync python -u research_ideal_event_plan_bench.py --smoke
+  bench:
+    needs: parity
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - workload: 512
+            events: 2000
+            repeats: 3
+          - workload: 2048
+            events: 2000
+            repeats: 3
+          - workload: 2048
+            events: 8000
+            repeats: 2
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          persist-credentials: false
+          path: research
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          repository: os-climate/physrisk
+          ref: e518908583dea7bf863e8d072ae8bb0fc5e92288
+          persist-credentials: false
+          path: upstream
+      - uses: astral-sh/setup-uv@v7
+      - name: Exact baseline
+        working-directory: upstream
+        run: |
+          test "$(git rev-parse HEAD)" = e518908583dea7bf863e8d072ae8bb0fc5e92288
+          uv sync --locked --python 3.12 --no-default-groups --group test
+          cp ../research/research_spatial_{sampling,provider,sparse,general}.py .
+          cp ../research/research_typed_execution.py ../research/research_phase5_integration.py ../research/research_ideal_consumer_lifetime.py ../research/research_ideal_packed_waves.py ../research/research_ideal_direct_operators.py ../research/research_ideal_compact_incidence.py ../research/research_ideal_portfolio_integration.py ../research/research_ideal_convergence.py ../research/research_ideal_event_plan.py ../research/research_ideal_event_plan_bench.py .
+      - name: Same-output paired processes
+        working-directory: upstream
+        run: uv run --no-sync python -u research_ideal_event_plan_bench.py --n ${{ matrix.workload }} --events ${{ matrix.events }} --repeats ${{ matrix.repeats }}
