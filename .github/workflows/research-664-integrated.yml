@@ -32,7 +32,7 @@ jobs:
         working-directory: upstream
         run: |
           test "$(git rev-parse HEAD)" = dda6a46f1ea17c6fd5f820b5e6560a14b8826393
-          uv sync --locked --python 3.12 --no-default-groups --group test --group dev
+          uv sync --locked --python 3.12 --no-default-groups --group test
           cp ../research/candidate_664/src/physrisk/data/*.py src/physrisk/data/
           git diff --stat
           git diff --check
@@ -42,9 +42,9 @@ jobs:
         working-directory: upstream
         run: |
           files="src/physrisk/data/pregenerated_hazard_model.py src/physrisk/data/hazard_data_provider.py src/physrisk/data/zarr_reader.py"
-          uv run --no-sync ruff check $files
-          uv run --no-sync ruff format $files
-          uv run --no-sync ruff format --check $files
+          uvx --from ruff==0.14.13 ruff check $files
+          uvx --from ruff==0.14.13 ruff format $files
+          uvx --from ruff==0.14.13 ruff format --check $files
           python - <<'PY'
           from pathlib import Path
           import hashlib, base64, gzip
