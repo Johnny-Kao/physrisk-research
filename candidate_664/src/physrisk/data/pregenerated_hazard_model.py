@@ -140,20 +140,21 @@ class PregeneratedHazardModel(HazardModel):
         provider = self.hazard_data_providers.get(hazard_type)
         native_sampling = type(provider) is CascadingHazardDataProvider
         sampling_point_index: dict[SamplingSpec, int] = {}
-
-        def sampling_spec(request: HazardDataRequest) -> SamplingSpec:
-            return SamplingSpec(
-                request.longitude, request.latitude, request.buffer,
-                request.geometry if native_sampling else None,
-            )
+        request_indices: dict[HazardDataRequest, int] = {}
         is_event = indicator_data(hazard_type, indicator_id) == IndicatorData.EVENT
         nan_is_zero = (hazard_type, indicator_id) in self._nan_is_zero
         nan_is_no_data = (hazard_type, indicator_id) in self._nan_is_no_data
         non_negative = nan_is_zero
         for request in batch:
-            sampling_point = sampling_spec(request)
-            if sampling_point not in sampling_point_index:
-                sampling_point_index[sampling_point] = len(sampling_point_index)
+            sampling_point = SamplingSpec(
+                request.longitude,
+                request.latitude,
+                request.buffer,
+                request.geometry if native_sampling else None,
+            )
+            request_indices[request] = sampling_point_index.setdefault(
+                sampling_point, len(sampling_point_index)
+            )
 
         scenarios = list(dict.fromkeys(request.scenario for request in batch))
         years = list(
@@ -164,9 +165,7 @@ class PregeneratedHazardModel(HazardModel):
         specs = list(sampling_point_index)
         latitudes = np.array([spec.latitude for spec in specs])
         longitudes = np.array([spec.longitude for spec in specs])
-        buffers = [spec.buffer for spec in specs]
-
-        hazard_data_provider = self.hazard_data_providers.get(hazard_type)
+        hazard_data_provider = provider
         if hazard_data_provider is None:
             no_provider_err = Exception(
                 f"no hazard data provider for hazard type {hazard_type.__name__}"
@@ -187,7 +186,7 @@ class PregeneratedHazardModel(HazardModel):
         else:
             results = await hazard_data_provider.get_data(
                 longitudes, latitudes, indicator_id=indicator_id,
-                scenarios=scenarios, years=years, hint=hint, buffer=buffers[0],
+                scenarios=scenarios, years=years, hint=hint, buffer=specs[0].buffer,
             )
 
         for request in batch:
@@ -202,8 +201,7 @@ class PregeneratedHazardModel(HazardModel):
                 )
                 continue
 
-            sampling_point = sampling_spec(request)
-            index = sampling_point_index[sampling_point]
+            index = request_indices[request]
             if not bool(result.coverage_mask[index]):
                 responses[request] = HazardDataFailedResponse(reason="out of bounds")
                 continue

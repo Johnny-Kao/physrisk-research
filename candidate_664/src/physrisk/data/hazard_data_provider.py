@@ -167,7 +167,8 @@ class CascadingHazardDataProvider:
             scenarios (Sequence[str]): Identifier of scenario, e.g. ssp585 (SSP 585), rcp8p5 (RCP 8.5).
             years (Sequence[int]): Projection years, e.g. [2050, 2080].
             hint (Optional[HazardDataHint], optional): Hint. Defaults to None.
-            buffer (Optional[int], optional): _description_. Buffer around each point.
+            buffer (Optional[int], optional): Buffer around each point.
+            sampling_specs: Optional per-coordinate sampling definitions for native mixed batches.
 
         Returns:
             Dict[ScenarioYear, ScenarioYearResult]: Results.
@@ -176,7 +177,7 @@ class CascadingHazardDataProvider:
             DataSourcingError: A selected array does not exist.
             ValueError: Selected arrays have inconsistent geographic coverage or units.
         """
-        if sampling_specs is not None and len(sampling_specs) != len(longitudes):
+        if sampling_specs is not None and (len(sampling_specs) != len(longitudes) or len(latitudes) != len(longitudes)):
             raise ValueError("sampling specs must be aligned with coordinates")
         requested_scenario_years = [
             ScenarioYear(scenario, year)

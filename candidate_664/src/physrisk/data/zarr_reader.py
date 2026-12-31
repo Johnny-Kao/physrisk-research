@@ -185,7 +185,7 @@ class SamplingSpec:
         return self.point
 
 
-class _UnsupportedSampling(ValueError):
+class _UnsupportedSamplingError(ValueError):
     """Sampling policy outside the validated floor-area domain."""
 
 @lru_cache(maxsize=32)
@@ -210,7 +210,7 @@ def _pixel_geometries(z,g):
     if g.is_empty:
         return []
     if not g.is_valid:
-        raise _UnsupportedSampling("invalid geometry")
+        raise _UnsupportedSamplingError("invalid geometry")
     if not _is_wgs84(crs):
         g=shapely.ops.transform(_transformer("EPSG:4326",crs).transform,g)
     if _periodic_x(z,transform,crs):
@@ -219,7 +219,7 @@ def _pixel_geometries(z,g):
         shifted=[]
         for part in parts:
             if part.bounds[2]-part.bounds[0]>180:
-                raise _UnsupportedSampling("ambiguous unsplit antimeridian geometry")
+                raise _UnsupportedSamplingError("ambiguous unsplit antimeridian geometry")
             lo=math.ceil((xmin-part.bounds[2])/360)
             hi=math.floor((xmax-part.bounds[0])/360)
             shifted.extend(affinity.translate(part,xoff=360*k) for k in range(lo,hi+1))
@@ -232,9 +232,9 @@ def _pixel_geometries(z,g):
 class _AreaPlan:
     # Pixel geometries and candidate spatial tiles. Do not create one full
     # bounding-box mesh or one full coordinate vector for a large shape.
-    geoms: list
     tiles: dict
-    fallback: tuple|None=None
+    estimated_cells: int
+    fallback: tuple[int, int] | None = None
 
 def _tile_box(z,tile):
     cy,cx=z.chunks[1:]
@@ -259,19 +259,21 @@ def _compile_area(z,geometry):
     geoms=_pixel_geometries(z,geometry)
     cy,cx=z.chunks[1:]
     tiles=defaultdict(list)
+    estimated_cells = 0
     for g in geoms:
         if not np.all(np.isfinite(g.bounds)):
-            raise _UnsupportedSampling("nonfinite projected geometry")
+            raise _UnsupportedSamplingError("nonfinite projected geometry")
         if g.is_empty:
             continue
         x0,y0,x1,y1=g.bounds
         xl,xh=max(0,math.ceil(x0)),min(z.shape[2]-1,math.floor(x1))
         yl,yh=max(0,math.ceil(y0)),min(z.shape[1]-1,math.floor(y1))
         if xl<=xh and yl<=yh:
+            estimated_cells += (xh-xl+1) * (yh-yl+1)
             for ty in range(yl//cy,yh//cy+1):
                 for tx in range(xl//cx,xh//cx+1):
                     tiles[ty,tx].append(g)
-    area=_AreaPlan(geoms,dict(tiles))
+    area=_AreaPlan(dict(tiles),estimated_cells)
     # Detect the no-grid-node case before any I/O so a tiny shape's legacy
     # bbox-centre fallback cannot reread a previously fetched chunk.
     if not any(_cells_in_tile(z,area,t)[0].size for t in area.tiles):
@@ -283,8 +285,10 @@ def _compile_area(z,geometry):
             if 0<=x<z.shape[2] and 0<=y<z.shape[1]:
                 area.fallback=(x,y)
                 area.tiles={(y//cy,x//cx):[g]}
+                area.estimated_cells = 1
                 return area
         area.tiles={}
+        area.estimated_cells = 0
     return area
 
 @dataclass
@@ -302,6 +306,8 @@ def _compile_points(reader, z, specs, n, interpolation):
         z, n, np.asarray([s.longitude for _, s in group]),
         np.asarray([s.latitude for _, s in group]), interpolation,
     )
+    if any(np.any(v < 0) or np.any(v >= z.shape[k]) for k, v in enumerate(selection)):
+        raise _UnsupportedSamplingError("point selection outside raster")
     plans = {}
     pos = 0
     for (i, _), inside in zip(group, bounds):
@@ -312,8 +318,6 @@ def _compile_points(reader, z, specs, n, interpolation):
         else:
             im = image[:, :0]
             sub = tuple(v[:0] for v in selection)
-        if any(np.any(v < 0) or np.any(v >= z.shape[k]) for k, v in enumerate(sub)):
-            raise _UnsupportedSampling("point selection outside raster")
         plans[i] = _PointPlan(im, np.asarray([inside]), sub, interpolation)
     return plans
 
@@ -413,15 +417,8 @@ class _SpatialDependencyPlan:
             else:
                 plan = _compile_area(z, spec.shape())
                 bounds.append(True)  # provider owns centroid coverage policy
-                # Upper bound for scalar dependencies; no full coordinate allocation.
-                if plan.fallback is not None:
-                    estimated += n
-                elif plan.tiles:
-                    for geom in plan.geoms:
-                        x0, y0, x1, y1 = geom.bounds
-                        nx = max(0, min(z.shape[2]-1, math.floor(x1)) - max(0, math.ceil(x0)) + 1)
-                        ny = max(0, min(z.shape[1]-1, math.floor(y1)) - max(0, math.ceil(y0)) + 1)
-                        estimated += nx * ny * n
+                # Clipped bounding-box upper bound, calculated during compilation.
+                estimated += plan.estimated_cells * n
             plans.append(plan)
         return cls(plans, np.array(bounds, dtype=bool), estimated)
 
@@ -868,7 +865,7 @@ class ZarrReader:
         indices, _ = self.get_index_values(z)
         n = len(indices)
         if len(z.shape) != 3 or n != z.shape[0]:
-            raise _UnsupportedSampling("expected index,y,x raster with matching index metadata")
+            raise _UnsupportedSamplingError("expected index,y,x raster with matching index metadata")
         plan = await asyncio.to_thread(
             _SpatialDependencyPlan.compile, self, z, specs, n, interpolation,
         )

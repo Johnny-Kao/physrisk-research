@@ -110,6 +110,63 @@ def oracles():
     np.testing.assert_allclose(v,[expected_band(5,10010),expected_band(5,11012)],atol=.02,rtol=0)
     assert np.all(b)
     print("CANDIDATE_ROTATED_ORACLE_PASS")
+    # Direct native WRI model: model-defined radius and asset geometry coexist.
+    from physrisk.kernel.assets import ThermalPowerGeneratingAsset
+    from physrisk.vulnerability_models.thermal_power_generation_models import (
+        ThermalPowerGenerationRiverineInundationModel, ThermalPowerGenerationInundationModel,
+    )
+    r=xy(32.5,32.5)
+    thermal=np.ones((2,64,64),dtype=np.float32)
+    thermal[:,32,37]=[9,12]
+    vm=ThermalPowerGenerationRiverineInundationModel()
+    zero=ThermalPowerGenerationInundationModel(hazard_type=RiverineInundation,indicator_id="flood_depth",buffer=0)
+    assets=[
+        (vm,ThermalPowerGeneratingAsset(longitude=r.x,latitude=r.y)),
+        (zero,ThermalPowerGeneratingAsset(longitude=r.x,latitude=r.y)),
+        (vm,ThermalPowerGeneratingAsset(wkt_geometry=rect(30.25,30.25,34.75,34.75).wkt)),
+        (vm,ThermalPowerGeneratingAsset(longitude=r.x,latitude=r.y,buffer=250)),
+        (vm,ThermalPowerGeneratingAsset(wkt_geometry=r.wkt)),
+    ]
+    requests=[q for model,a in assets for q in model.get_data_requests(a,scenario="ssp585",year=2030)]
+    got,m=run(store_for([("thermal/ssp585_2030",0,thermal,"m")]),[resource("thermal",{"ssp585":[2030]})],requests)
+    expected=[event(v,"thermal") for v in [(9.,12.),(1.,1.),(1.,1.),(1.,1.),(1.,1.)] for _ in range(2)]
+    verify("CANDIDATE_WRI_BUFFER_CONTRACT",got,expected)
+    assert m["chunk_gets"]==m["unique_chunks"],m
+
+    # Global longitude conventions and explicit antimeridian split shape.
+    from shapely.geometry import MultiPolygon, Point
+    for lon0 in [-180,0]:
+        tr=Affine(1.,0,lon0,0,-1.,10.)
+        entries=[("world",(3,20,360),(2,5,15),tr,"EPSG:4326")]
+        if lon0==-180:
+            g=MultiPolygon([box(-179.75,.25,-178.25,1.75),box(178.25,.25,179.75,1.75)])
+            p=Point(-179.5,.5)
+            pv=9000
+        else:
+            g=box(-1.25,.25,.75,1.75)
+            p=Point(-.5,.5)
+            pv=9359
+        reader=ZarrReader(store=make_store(entries))
+        got,b,_,_=reader._sync(reader._get_sampled_curves("world",[SamplingSpec(p.x,p.y),SamplingSpec(p.x,p.y,geometry=g)],"floor"))
+        np.testing.assert_array_equal(got,[expected_band(3,pv),expected_band(3,9359)])
+        assert np.all(b)
+        print("CANDIDATE_GLOBAL_PERIODIC_PASS",lon0)
+
+    # Nonfloor interpolation: retain the existing point and area reducers exactly.
+    # This verifies fallback parity, not one shared read for nonfloor area.
+    tr=Affine(.01,0,-10,0,-.01,45)
+    entries=[("grid",(2,37,53),(1,8,11),tr,"EPSG:4326")]
+    p=world_point(tr,"EPSG:4326",10.75,10.75)
+    g=world_geometry(tr,"EPSG:4326",box(8.25,9.25,12.75,11.75))
+    for mode in ["linear","max","min"]:
+        reader=ZarrReader(store=make_store(entries))
+        native_point=reader.get_curves("grid",np.array([p.x]),np.array([p.y]),mode)[0]
+        native_area=reader.get_max_curves("grid",[g],mode)[0]
+        got,b,_,_=reader._sync(reader._get_sampled_curves("grid",[SamplingSpec(p.x,p.y),SamplingSpec(p.x,p.y,geometry=g)],mode))
+        np.testing.assert_allclose(got,np.vstack([native_point,native_area]),rtol=0,atol=0,equal_nan=True)
+        assert np.all(b)
+        print("CANDIDATE_NONFLOOR_NATIVE_PARITY",mode)
+
     # Full native calculate_impacts, including custom vulnerability models.
     from research_phase5_integration import data_fixture, assets_for, get_run, compare
     resources,entries=data_fixture()

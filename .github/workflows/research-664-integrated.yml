@@ -32,15 +32,33 @@ jobs:
         working-directory: upstream
         run: |
           test "$(git rev-parse HEAD)" = dda6a46f1ea17c6fd5f820b5e6560a14b8826393
-          uv sync --locked --python 3.12 --no-default-groups --group test
+          uv sync --locked --python 3.12 --no-default-groups --group test --group dev
           cp ../research/candidate_664/src/physrisk/data/*.py src/physrisk/data/
           git diff --stat
           git diff --check
           cp ../research/research_spatial_{sampling,provider,sparse,general}.py .
           cp ../research/research_typed_execution.py ../research/research_phase5_integration.py ../research/research_664_integrated.py .
-      - name: Existing data regression suite
+      - name: Native lint and format preparation
         working-directory: upstream
-        run: uv run --no-sync pytest tests/data/test_data_retrieval.py -q
+        run: |
+          files="src/physrisk/data/pregenerated_hazard_model.py src/physrisk/data/hazard_data_provider.py src/physrisk/data/zarr_reader.py"
+          uv run --no-sync ruff check $files
+          uv run --no-sync ruff format $files
+          uv run --no-sync ruff format --check $files
+          python - <<'PY'
+          from pathlib import Path
+          import hashlib, base64, gzip
+          for path in sorted(Path("src/physrisk/data").glob("*.py")):
+              previous = Path("../research/candidate_664") / path
+              if previous.exists():
+                  data = path.read_bytes()
+                  print("FORMATTED_SHA", path.name, hashlib.sha256(data).hexdigest())
+                  if data != previous.read_bytes():
+                      print("FORMAT_FILE", path.name, base64.b64encode(gzip.compress(data)).decode())
+          PY
+      - name: Full offline native regression suite
+        working-directory: upstream
+        run: uv run --no-sync pytest -m 'not live_data' -q
       - name: Direct candidate oracles and native calculate_impacts
         working-directory: upstream
         run: uv run --no-sync python -u research_664_integrated.py
