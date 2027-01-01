@@ -11,3 +11,25 @@ Previous mixed 8192/1000 result now verified [CI 53110715370](https://github.com
 
 ## Checkpoint
 Code f620c8df32c92203a633af4dca3fe513c5685c68, [CI 53113870213](https://github.com/Johnny-Kao/physrisk-research/actions/runs/53113870213), six jobs in progress. NOT YET VERIFIED.
+
+## Hard-cap results (CI 53113870213, both cap jobs SUCCESS)
+Point native uses unmodified upstream sampling/impact/event; mixed native uses corrected Union sampling. Each candidate has the same 163840 impacts, 122910 measures, point 252538 quantities/744 GETs, mixed 252568/828; exact digests equal previous verified point/mixed records. Full replay under the same cgroup. Normalized MiB = bytes / 2^20 or KiB / 1024. Process RSS includes shared pages charged outside cgroup, cgroup peak tracks charged memory incl file cache; metrics are not interchangeable.
+
+| cap MiB | mode | status | cgroup peak MiB | core HWM MiB | core CPU s | core wall s | total cgroup CPU s |
+|---:|---|---|---:|---:|---:|---:|---:|
+|2048|point-native|PASS|884.672|1021.211|36.618|36.614|50.165|
+|2048|point-output|PASS|572.797|484.430|42.022|44.356|60.085|
+|2048|union-full|PASS|1015.570|1201.953|47.403|46.958|58.610|
+|2048|output|PASS|697.945|610.477|49.389|50.582|66.862|
+|768|point-native|kernel OOM exit 137|limit|N/A|N/A|N/A|50.610|
+|768|point-output|PASS|615.441|484.262|70.436|74.896|101.184|
+|768|union-full|kernel OOM exit 137|limit|N/A|N/A|N/A|41.271|
+|768|output|PASS|706.746|617.699|88.009|92.255|118.841|
+
+Low-cap native both oom_kill=3 (group process tree killed), D2 both oom_kill=0 and max=0. No swap allowed in each cgroup. D2 temp SQLite bytes 286371840 point / 286511104 mixed at both caps. Block I/O write bytes high point 854167552, mixed 853864448; low point 854171648, mixed 853856256 (includes journal/cache writes, observed cgroup device counters, not allocated file size). High job AMD EPYC 9V45 vs low Intel Xeon Platinum 8573C; different machines, single run per cap, no causal CPU penalty inferred from cap comparison. Both resource jobs pass. High and low peak/bytes prove this exact workload fits under low hard limit; dynamic budget scheduling or arbitrary scale NOT proven.
+
+## Upstream suite first attempt — coverage harness failure
+All four original native/reference and guarded runs passed tests (327 passed, 27 skipped each; guarded native event fallback=21); coverage guard failed because D2 imports preceded pytest-cov initialization (module-not-measured warning). 3.14 native 85.30% vs guarded 64.02%; no test assertion failure; explicit D2 smoke and JUnit comparison skipped on first run. Fix isolated to pytest plugin activation during pytest_sessionstart, after coverage startup, with threshold unchanged; [follow-up CI 53114279589](https://github.com/Johnny-Kao/physrisk-research/actions/runs/53114279589), branch research/d2-upstream-coverage-ci-20270101, code 1d6f86705807ddfeadf51d75d7bfde28d1ad46ca. Only upstream jobs repeated. No resource re-run. Follow-up remains pending.
+
+## Upstream suite follow-up final — 4/4 SUCCESS
+[CI 53114279589](https://github.com/Johnny-Kao/physrisk-research/actions/runs/53114279589), code 1d6f86705807ddfeadf51d75d7bfde28d1ad46ca, latest upstream ae20391976acc80ff358078a0bc5525e9b42ab8e. Native and guarded suite each 327 passed/27 skipped, 354 exact same JUnit cases and outcomes per version, no test deselection, original 75% coverage threshold unchanged. Native and guarded coverage: 3.11 85.75%; 3.12 85.75%; 3.13 85.75%; 3.14 85.30%. All four explicit D2 ORDER_AND_TYPED_PAYLOAD_PARITY and small native point comparison pass. All four checked tracked upstream code unchanged; JUnit artifacts saved. 21 native event fallback calls in each guarded upstream suite, zero D2 optimized native calls; this is compatibility/fallback evidence only, not full D2 production integration. Actual D2 full known fixture runs pass independent of fallback, including exact same outputs under two hard physical limits. No general custom/public HTTP API/remote storage proof or publication sign-off. Native cap failures expected and kernel-confirmed. All requested scoped validation completed: 4 upstream jobs + 2 resource jobs SUCCESS across two runs. Initial combined run overall failure remains preserved as coverage harness issue; no threshold or tests removed. Research only.
