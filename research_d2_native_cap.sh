@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Hard process-tree memory cgroup, including file cache; no swap. Only on isolated CI runner.
+set -euo pipefail
+limit_mib="$1"
+out="$2"
+mkdir -p "$out"
+test -f /sys/fs/cgroup/cgroup.controllers
+grep -qw memory /sys/fs/cgroup/cgroup.controllers
+printf 'runner: '; uname -a
+lscpu | grep -E 'Model name|^CPU\(s\):'
+free -m
+df -h .
+for mode in native d2 sink; do
+  group="/sys/fs/cgroup/physrisk-d2-native-${GITHUB_RUN_ID:-ci}-${mode}"
+  sudo mkdir "$group"
+  echo "$((limit_mib * 1024 * 1024))" | sudo tee "$group/memory.max"
+  echo 0 | sudo tee "$group/memory.swap.max"
+  echo 1 | sudo tee "$group/memory.oom.group"
+  test "$(cat "$group/memory.max")" = "$((limit_mib * 1024 * 1024))"
+  test "$(cat "$group/memory.swap.max")" = 0
+  set +e
+  bash -c 'echo "$$" | sudo tee "$1/cgroup.procs" >/dev/null; shift; exec "$@"' _ "$group" /usr/bin/time -v -o "$out/$mode.time" .venv/bin/python -u research_d2_native_bench.py --mode "$mode" --n 8192 --events 1000 >"$out/$mode.log" 2>&1
+  rc=$?
+  set -e
+  echo "$rc" > "$out/$mode.rc"
+  for metric in memory.max memory.swap.max memory.peak memory.current memory.events memory.stat cpu.stat io.stat; do
+    cat "$group/$metric" > "$out/$mode.$metric"
+  done
+  sudo rmdir "$group"
+  grep '^NATIVE_D2_WORKER ' "$out/$mode.log" || tail -30 "$out/$mode.log"
+  echo "CAP_RESULT mode=$mode limit_mib=$limit_mib exit=$rc"
+  cat "$out/$mode.memory.peak" "$out/$mode.memory.events" "$out/$mode.cpu.stat" "$out/$mode.io.stat"
+  if test -f "$out/$mode.time"; then cat "$out/$mode.time"; fi
+done
+.venv/bin/python - "$out" "$limit_mib" <<'PY'
+import json,pathlib,sys
+p=pathlib.Path(sys.argv[1]);limit=int(sys.argv[2]);results={};failed=[]
+for mode in ("native","d2","sink"):
+    rc=int((p/(mode+".rc")).read_text());peak=int((p/(mode+".memory.peak")).read_text())
+    events=dict(line.split() for line in (p/(mode+".memory.events")).read_text().splitlines())
+    oom=int(events["oom_kill"])
+    assert peak<=limit*2**20,(mode,peak,limit)
+    if rc:
+        if limit==768 and mode=="native" and oom>0:
+            print("NATIVE_LIMIT_OOM",mode,rc,oom)
+        else:
+            failed.append((mode,rc,oom))
+        continue
+    assert oom==0,(mode,events)
+    row=json.loads(next(x.split("NATIVE_D2_WORKER ",1)[1] for x in (p/(mode+".log")).read_text().splitlines() if x.startswith("NATIVE_D2_WORKER ")))
+    results[mode]=row
+    print("NATIVE_CAP_PASS",json.dumps(dict(mode=mode,limit_mib=limit,cgroup_peak_mib=peak/2**20,memory_events=events,**{k:v for k,v in row.items() if k!="mode"})))
+for k in ("digest","details","impacts","measures","quantities","custom_calls","chunk_gets"):
+    assert len({r[k] for r in results.values()})<=1,k
+assert not failed,failed
+assert "d2" in results and "sink" in results
+if limit==2048:assert "native" in results
+PY

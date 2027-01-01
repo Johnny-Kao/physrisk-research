@@ -1,0 +1,53 @@
+name: D2 native pipeline hard memory caps
+on:
+  push:
+    branches: [research/d2-native-pipeline-20270101]
+    paths: [research_d2_native_cap.sh, .github/workflows/research-d2-native-cap.yml, research_d2_native_bench.py, research_d2_native_kernel.py, research_d2_native_patch.py]
+permissions:
+  contents: read
+env:
+  OPENBLAS_NUM_THREADS: "1"
+  OMP_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"
+  PYTHONHASHSEED: "0"
+jobs:
+  resource-cap:
+    strategy:
+      fail-fast: false
+      matrix:
+        memory_mib: [2048, 768]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          persist-credentials: false
+          path: research
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          repository: os-climate/physrisk
+          ref: ae20391976acc80ff358078a0bc5525e9b42ab8e
+          persist-credentials: false
+          path: upstream
+      - uses: astral-sh/setup-uv@v7
+      - name: Pinned upstream and locked dependencies
+        working-directory: upstream
+        run: |
+          test "$(git rev-parse HEAD)" = ae20391976acc80ff358078a0bc5525e9b42ab8e
+          uv sync --locked --python 3.12 --no-default-groups --group test
+          cp ../research/research_spatial_{sampling,provider,sparse,general}.py .
+          cp ../research/research_typed_execution.py ../research/research_phase5_integration.py ../research/research_ideal_consumer_lifetime.py ../research/research_ideal_packed_waves.py ../research/research_ideal_direct_operators.py ../research/research_ideal_compact_incidence.py ../research/research_ideal_portfolio_integration.py ../research/research_ideal_convergence.py ../research/research_ideal_event_plan.py ../research/research_ideal_event_plan_bench.py ../research/research_ideal_bounded_event.py ../research/research_ideal_bounded_event_bench.py ../research/research_ideal_impact_store.py ../research/research_ideal_impact_lifecycle.py ../research/research_ideal_memory_budget_point.py ../research/research_d2_upstream_suite.py .
+          .venv/bin/python --version
+      - name: Apply native D2 overlay
+        run: python research/research_d2_native_patch.py upstream
+      - name: Real hard cgroup limit, native API, identical full output
+        working-directory: upstream
+        run: |
+          cp ../research/research_d2_native_bench.py .
+          bash ../research/research_d2_native_cap.sh ${{ matrix.memory_mib }} cap-results
+      - name: Upload resource evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: native-cap-${{ matrix.memory_mib }}
+          path: upstream/cap-results
