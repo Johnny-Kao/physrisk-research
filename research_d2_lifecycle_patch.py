@@ -11,9 +11,9 @@ def change(path,edits):
         s=s.replace(old,new,1)
     p.write_text(s)
 change("src/physrisk/kernel/impact.py",[
-("from physrisk.kernel.assets import Asset","from physrisk.kernel.assets import Asset\nfrom physrisk.kernel.d2_snapshot import new_impacts, append_impact, snapshot_active, phase"),
+("from physrisk.kernel.assets import Asset","from physrisk.kernel.assets import Asset\nfrom physrisk.kernel.d2_snapshot import new_impacts, append_impact, snapshot_active, phase, prepare_liveness, release_liveness"),
 ("    results: dict[ImpactKey, list[AssetImpactResult]] = {}","    results = new_impacts()"),
-("        hazard_model, model_assets, scenarios, years\n    )","        hazard_model, model_assets, scenarios, years\n    )\n    phase('hazard_download_complete')"),
+("        hazard_model, model_assets, scenarios, years\n    )","        hazard_model, model_assets, scenarios, years\n    )\n    phase('hazard_download_complete')\n    responses,liveness=prepare_liveness(scen_year_asset_requests,responses,scenarios,years)\n    visit=0\n    phase('hazard_liveness_prepared')"),
 ("""                    results.setdefault(
                         ImpactKey(
                             asset=asset,
@@ -26,7 +26,7 @@ change("src/physrisk/kernel/impact.py",[
                         results.setdefault(
                             ImpactKey(asset=asset,hazard_type=model.hazard_type,scenario=scenario,key_year=None if year == -1 else year),[]
                         )"""),
-("                        results[impact_key].append(asset_impact_result)\n    return results","                        append_impact(results,impact_key,asset_impact_result)\n            phase('impact_scope_complete:'+scenario+':'+str(year))\n    phase('all_impacts_complete')\n    return results")
+("                        results[impact_key].append(asset_impact_result)\n    return results","                        append_impact(results,impact_key,asset_impact_result)\n            release_liveness(scen_year_asset_requests,responses,liveness,ScenarioYear(scenario,year),visit)\n            visit+=1\n            del asset_requests\n            phase('impact_scope_complete:'+scenario+':'+str(year))\n    phase('all_impacts_complete')\n    return results")
 ])
 change("src/physrisk/kernel/risk.py",[
 ("from physrisk.kernel.d2_execution import native_portfolio_entry","from physrisk.kernel.d2_execution import native_portfolio_entry\nfrom physrisk.kernel.d2_snapshot import new_measures, merge_measures, ensure_supported, phase"),
@@ -82,6 +82,7 @@ change("src/physrisk/risk_models/portfolio_risk_model.py",[
         )
         for mk in asset_level_measures:
             impacts_by_year_scen[(mk.scenario, mk.year)].append(mk)""","""        # Only scope keys are consumed below, not the per-scope lists.
-        impacts_by_year_scen = dict.fromkeys((mk.scenario,mk.year) for mk in asset_level_measures)""")
+        impacts_by_year_scen = dict.fromkeys((mk.scenario,mk.year) for mk in asset_level_measures)"""),
+("        return measures, all_portfolio_quantities","            del portfolio_quantities, scores\n        return measures, all_portfolio_quantities")
 ])
 print("D2_LIFECYCLE_OVERLAY_APPLIED",flush=True)

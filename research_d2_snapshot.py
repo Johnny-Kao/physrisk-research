@@ -128,3 +128,34 @@ def scoped_impacts(impacts,scenario,year):
     return impacts.scoped_items(scenario,year) if isinstance(impacts,Snapshot) else impacts.items()
 def merge_measures(dst,src):
     if dst is not src:dst.update(src)
+
+def prepare_liveness(plan,responses,scenarios,years):
+    """Explicit snapshot only: privately own response mapping; release at last actual visit.
+    Never mutate the provider's mapping. Non-dict provider mappings keep native access.
+    """
+    if not snapshot_active() or type(responses) is not dict:return responses,None
+    from physrisk.data.scenario_year_resolution import ScenarioYear
+    from physrisk.utils.helpers import get_iterable
+    visits=[ScenarioYear(s,y) for s in scenarios for y in ([-1] if s=="historical" else years)]
+    final_scope={scope:i for i,scope in enumerate(visits)}
+    last={}
+    for i,scope in enumerate(visits):
+        for requests in plan[scope].values():
+            for req in get_iterable(requests):last[req]=i
+    own=dict(responses)
+    d2.STATS["response_live_initial"]=len(own)
+    return own,(final_scope,last)
+
+def release_liveness(plan,responses,state,scope,visit):
+    if state is None:return
+    from physrisk.utils.helpers import get_iterable
+    final_scope,last=state
+    for requests in plan[scope].values():
+        for req in get_iterable(requests):
+            if last.get(req)==visit:
+                del last[req]
+                del responses[req]
+                d2.STATS["response_released"]+=1
+    if final_scope[scope]==visit:
+        del plan[scope]
+        d2.STATS["request_scopes_released"]+=1
