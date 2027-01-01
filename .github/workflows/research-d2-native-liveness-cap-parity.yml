@@ -1,0 +1,61 @@
+name: Native D2 512 MiB same-run differential
+on:
+  push:
+    branches: [research/d2-native-liveness-20270101]
+    paths: [.github/workflows/research-d2-native-liveness-cap-parity.yml,research_d2_liveness_cap_parity.sh]
+permissions:
+  contents: read
+env:
+  OPENBLAS_NUM_THREADS: "1"
+  OMP_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"
+  PYTHONHASHSEED: "0"
+jobs:
+  same-run-cap:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          persist-credentials: false
+          path: research
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          repository: os-climate/physrisk
+          ref: ae20391976acc80ff358078a0bc5525e9b42ab8e
+          persist-credentials: false
+          path: upstream
+      - uses: astral-sh/setup-uv@v7
+      - name: Pinned upstream and locked dependencies
+        working-directory: upstream
+        run: |
+          test "$(git rev-parse HEAD)" = ae20391976acc80ff358078a0bc5525e9b42ab8e
+          uv sync --locked --python 3.12 --no-default-groups --group test
+          cp ../research/research_spatial_{sampling,provider,sparse,general}.py .
+          cp ../research/research_typed_execution.py ../research/research_phase5_integration.py ../research/research_ideal_consumer_lifetime.py ../research/research_ideal_packed_waves.py ../research/research_ideal_direct_operators.py ../research/research_ideal_compact_incidence.py ../research/research_ideal_portfolio_integration.py ../research/research_ideal_convergence.py ../research/research_ideal_event_plan.py ../research/research_ideal_event_plan_bench.py ../research/research_ideal_bounded_event.py ../research/research_ideal_bounded_event_bench.py ../research/research_ideal_impact_store.py ../research/research_ideal_impact_lifecycle.py ../research/research_ideal_memory_budget_point.py ../research/research_d2_upstream_suite.py .
+          .venv/bin/python --version
+      - name: Apply prior overlay and log CPU environment
+        run: |
+          lscpu
+          python research/research_d2_native_patch.py upstream
+      - name: Native uncapped baseline in same fresh runner
+        working-directory: upstream
+        run: |
+          cp ../research/research_d2_native_bench.py .
+          /usr/bin/time -v -o native.time .venv/bin/python -u research_d2_native_bench.py --mode native --n 8192 --events 1000 | tee native.json
+      - name: Apply unchanged refined lifecycle code
+        run: python research/research_d2_lifecycle_patch.py upstream --already-applied
+      - name: 512 MiB hard cap and exact same-run parity
+        working-directory: upstream
+        run: |
+          cp ../research/research_d2_lifecycle_bench.py .
+          bash ../research/research_d2_liveness_cap_parity.sh
+      - name: Preserve both reference and cap outputs
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: same-run-cap-512
+          path: |
+            upstream/native.json
+            upstream/native.time
+            upstream/cap-results
