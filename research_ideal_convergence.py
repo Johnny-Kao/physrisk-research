@@ -82,7 +82,7 @@ class SpatialPacked(CompactPacked):
                 indicator_id=self.key[1],scenarios=self.d.scenarios,years=self.d.years,
                 hint=self.d.hint,sampling_specs=specs)
 
-def compact_spatial_distribution(assets,model,selector,scenarios,years,last,chunk=128):
+def compact_spatial_distribution(assets,model,selector,scenarios,years,last,chunk=128,result_factory=dict):
     # Ordered output mapping is still required. Keep only numeric job and
     # incidence columns, plus output slot references; no persistent requests.
     start=time.process_time()
@@ -93,7 +93,7 @@ def compact_spatial_distribution(assets,model,selector,scenarios,years,last,chun
             model_assets[m].append(ai)
     ms=list(model_assets);descs=[];gids={};deps=set()
     jm=array("I");ja=array("I");off=array("I",[0]);ig=array("I");ir=array("Q")
-    slots=[];slot_ix=array("I");result={}
+    slots=[];slot_ix=array("I");result=result_factory()
     for scenario in scenarios:
         for year in [-1] if scenario=="historical" else years:
             for mi,m in enumerate(ms):
@@ -182,7 +182,11 @@ def compact_spatial_distribution(assets,model,selector,scenarios,years,last,chun
             stats.update(p.stats)
             if last:assert not p.remaining and not p.memo
         del packs,counts
-    assert not pending and all(v is not None for xs in result.values() for v in xs)
+    assert not pending
+    if result_factory is dict:
+        assert all(v is not None for xs in result.values() for v in xs)
+    else:
+        result.seal()
     return result,dict(stats,peak_group_memo=peak_memo,plan_cpu=plan_cpu,incidence_and_coordinate_bytes=plan_bytes,
                        jobs=len(jm),edges=len(ig),distinct_samples=sum(len(d.coords) for d in descs))
 
