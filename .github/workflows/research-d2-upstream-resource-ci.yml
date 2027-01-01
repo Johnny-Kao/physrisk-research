@@ -1,0 +1,103 @@
+name: D2 upstream tests and physical memory budgets
+on:
+  push:
+    branches: [research/d2-upstream-resource-ci-20270101]
+    paths:
+      - research_ideal_memory_budget_point.py
+      - research_d2_upstream_suite.py
+      - research_d2_memory_cap.sh
+      - .github/workflows/research-d2-upstream-resource-ci.yml
+permissions:
+  contents: read
+env:
+  OPENBLAS_NUM_THREADS: "1"
+  OMP_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"
+  PYTHONHASHSEED: "0"
+jobs:
+  upstream-tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12", "3.13", "3.14"]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          persist-credentials: false
+          path: research
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          repository: os-climate/physrisk
+          ref: ae20391976acc80ff358078a0bc5525e9b42ab8e
+          persist-credentials: false
+          path: upstream
+      - uses: astral-sh/setup-uv@v7
+      - name: Pinned upstream and locked dependencies
+        working-directory: upstream
+        run: |
+          test "$(git rev-parse HEAD)" = ae20391976acc80ff358078a0bc5525e9b42ab8e
+          uv sync --locked --python ${{ matrix.python }} --no-default-groups --group test
+          cp ../research/research_spatial_{sampling,provider,sparse,general}.py .
+          cp ../research/research_typed_execution.py ../research/research_phase5_integration.py ../research/research_ideal_consumer_lifetime.py ../research/research_ideal_packed_waves.py ../research/research_ideal_direct_operators.py ../research/research_ideal_compact_incidence.py ../research/research_ideal_portfolio_integration.py ../research/research_ideal_convergence.py ../research/research_ideal_event_plan.py ../research/research_ideal_event_plan_bench.py ../research/research_ideal_bounded_event.py ../research/research_ideal_bounded_event_bench.py ../research/research_ideal_impact_store.py ../research/research_ideal_impact_lifecycle.py ../research/research_ideal_memory_budget_point.py ../research/research_d2_upstream_suite.py .
+          .venv/bin/python --version
+      - name: Native upstream pytest suite (reference)
+        working-directory: upstream
+        run: /usr/bin/time -v .venv/bin/python -m pytest tests --junitxml=native.xml --cov=physrisk --cov-report=term
+      - name: Unchanged upstream tests with guarded D2 event hook
+        working-directory: upstream
+        run: /usr/bin/time -v .venv/bin/python -u research_d2_upstream_suite.py tests --junitxml=d2.xml --cov=physrisk --cov-report=term
+      - name: Compare upstream test case outcomes
+        working-directory: upstream
+        run: |
+          .venv/bin/python - <<'PY'
+          import xml.etree.ElementTree as ET
+          def outcomes(name):
+              return {(x.attrib["classname"],x.attrib["name"]):tuple(y.tag for y in x if y.tag in ("skipped","failure","error")) for x in ET.parse(name).iter("testcase")}
+          a,b=outcomes("native.xml"),outcomes("d2.xml")
+          assert a==b
+          print("UPSTREAM_OUTCOME_PARITY",len(a),sum(not v for v in a.values()),sum(v==("skipped",) for v in a.values()))
+          PY
+      - name: D2 full projection and precise payload contract (explicit opt-in)
+        working-directory: upstream
+        run: /usr/bin/time -v .venv/bin/python -u research_ideal_memory_budget_point.py --smoke
+      - name: Check unchanged tracked upstream files
+        working-directory: upstream
+        run: git diff --exit-code
+  resource-cap:
+    strategy:
+      fail-fast: false
+      matrix:
+        memory_mib: [2048, 768]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          persist-credentials: false
+          path: research
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          repository: os-climate/physrisk
+          ref: ae20391976acc80ff358078a0bc5525e9b42ab8e
+          persist-credentials: false
+          path: upstream
+      - uses: astral-sh/setup-uv@v7
+      - name: Pinned upstream and locked dependencies
+        working-directory: upstream
+        run: |
+          test "$(git rev-parse HEAD)" = ae20391976acc80ff358078a0bc5525e9b42ab8e
+          uv sync --locked --python 3.12 --no-default-groups --group test
+          cp ../research/research_spatial_{sampling,provider,sparse,general}.py .
+          cp ../research/research_typed_execution.py ../research/research_phase5_integration.py ../research/research_ideal_consumer_lifetime.py ../research/research_ideal_packed_waves.py ../research/research_ideal_direct_operators.py ../research/research_ideal_compact_incidence.py ../research/research_ideal_portfolio_integration.py ../research/research_ideal_convergence.py ../research/research_ideal_event_plan.py ../research/research_ideal_event_plan_bench.py ../research/research_ideal_bounded_event.py ../research/research_ideal_bounded_event_bench.py ../research/research_ideal_impact_store.py ../research/research_ideal_impact_lifecycle.py ../research/research_ideal_memory_budget_point.py ../research/research_d2_upstream_suite.py .
+          .venv/bin/python --version
+      - name: Actual cgroup hard limit and equivalence (point and mixed)
+        working-directory: upstream
+        run: bash ../research/research_d2_memory_cap.sh ${{ matrix.memory_mib }} cap-results
+      - name: Upload resource evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: cap-${{ matrix.memory_mib }}
+          path: upstream/cap-results

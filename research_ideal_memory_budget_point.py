@@ -76,6 +76,8 @@ def outputs(db,stages):
     src=textwrap.dedent(inspect.getsource(original))
     a="measures: Dict[MeasureKey, Measure] = {}"
     b="aggregated_measures: Dict[MeasureKey, Measure] = {}"
+    if "\n    "+a not in src:
+        a=a.replace("Dict[","dict[");b=b.replace("Dict[","dict[")
     assert src.count("\n    "+a)==1 and src.count("\n    "+b)==1
     src=src.replace("\n    "+a,"\n    measures = make_measures()").replace("\n    "+b,"\n    aggregated_measures = measures")
     env=dict(original.__globals__,make_measures=make_measures)
