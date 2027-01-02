@@ -33,3 +33,5 @@ Wall medians sparse 0.230525 / 0.274360; dense 0.348967 / 0.392371; wide 0.21722
 ## Contract CI first attempt: FAIL — harness isolation, not candidate equivalence
 
 53229043504 contract job: native baseline 327 passed / 27 skipped, 85.75% coverage; 108 standalone exact cases PASS. Native test fixture `tests/test_data/inputs/test_api_hazard_model#hazard_cache.json` was rewritten by baseline tests even with default update flags; tracked-file guard correctly rejected the additional path after E3 overlay. Candidate suite was NOT RUN. Preserve red result. Contract-only workflow commit `700bd25e883fd255fd5adfde42535d66325c02eb` restores only the explicitly identified baseline-mutated fixture to pinned upstream before applying the same E3 source overlay, verifies clean tree, retains same tests, exact raw and JUnit assertions. No benchmark rerun and no candidate changes.
+
+Contract-only [retry CI 53229300969](https://github.com/Johnny-Kao/physrisk-research/actions/runs/53229300969) IN PROGRESS; workflow-only change, exact same candidate. No other experiment in progress.
