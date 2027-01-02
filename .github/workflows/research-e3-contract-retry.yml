@@ -1,0 +1,82 @@
+name: E3 native contract isolation retry
+on:
+  push:
+    branches: [research/e3-event-sampling-20270102]
+    paths: [.github/workflows/research-e3-contract-retry.yml]
+permissions:
+  contents: read
+env:
+  OPENBLAS_NUM_THREADS: "1"
+  OMP_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"
+  PYTHONHASHSEED: "0"
+jobs:
+  contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          persist-credentials: false
+          path: research
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        with:
+          repository: os-climate/physrisk
+          ref: ae20391976acc80ff358078a0bc5525e9b42ab8e
+          persist-credentials: false
+          path: upstream
+      - uses: astral-sh/setup-uv@v7
+      - name: Pinned native dependencies
+        working-directory: upstream
+        run: |
+          test "$(git rev-parse HEAD)" = ae20391976acc80ff358078a0bc5525e9b42ab8e
+          uv sync --locked --python 3.12 --no-default-groups --group test
+          cp ../research/research_e3_sampling.py .
+          .venv/bin/python --version
+          lscpu
+          free -m
+      - name: Exact standalone contracts
+        working-directory: upstream
+        run: .venv/bin/python research_e3_sampling.py contract
+      - name: Unmodified upstream test baseline
+        working-directory: upstream
+        run: /usr/bin/time -v -o native.time .venv/bin/python -m pytest tests --junitxml=native.xml --cov=physrisk --cov-report=term
+      - name: Overlay only E3 sampling calls
+        working-directory: upstream
+        run: |
+          # Native baseline may refresh its tracked hazard fixture cache.
+          # Preserve its JUnit output; reset ONLY the identified fixture before
+          # candidate, to give both suites the same pinned input.
+          changed="$(git diff --name-only)"
+          if [ -n "$changed" ]; then
+            test "$changed" = 'tests/test_data/inputs/test_api_hazard_model#hazard_cache.json'
+            git diff --stat
+            git restore -- 'tests/test_data/inputs/test_api_hazard_model#hazard_cache.json'
+          fi
+          test -z "$(git diff --name-only)"
+          .venv/bin/python research_e3_sampling.py patch .
+          git diff --stat
+          git diff -- src/physrisk/kernel/impact_aggregator.py
+          test "$(git diff --name-only)" = src/physrisk/kernel/impact_aggregator.py
+      - name: Candidate native suite and exact raw event differential
+        working-directory: upstream
+        run: |
+          set -o pipefail
+          PYTHONPATH="$PWD" E3_AUDIT=1 /usr/bin/time -v -o candidate.time .venv/bin/python -m pytest tests --junitxml=candidate.xml --cov=physrisk --cov-report=term | tee candidate.log
+          .venv/bin/python research_e3_sampling.py junit native.xml candidate.xml
+          .venv/bin/python - <<'PY'
+          import json
+          from pathlib import Path
+          rows=[json.loads(l.split("E3_ROUTE ",1)[1]) for l in Path("candidate.log").read_text().splitlines() if l.startswith("E3_ROUTE ")]
+          assert len(rows)==1 and rows[0]["direct"]+rows[0]["inplace"]>0
+          print("E3_ACTUAL_NATIVE_ROUTES",rows[0])
+          PY
+      - name: Preserve contract evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: e3-contract
+          path: |
+            upstream/*.xml
+            upstream/*.time
+            upstream/candidate.log
