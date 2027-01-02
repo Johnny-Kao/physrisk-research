@@ -15,3 +15,16 @@ Status: code candidate and harness written; validation pending. No integration w
 ## Execution checkpoint
 
 Research harness code `ece430823c9a7c630a5a384c7d1789dc880c4411`, workflow HEAD `f9dfd57a82a66cdf2b006925ad114eb244b2fde2`, [CI 53229043504](https://github.com/Johnny-Kao/physrisk-research/actions/runs/53229043504) IN PROGRESS (contract and benchmark jobs). Exact output and resource outcomes pending; no promotion until evidence read.
+
+
+## Benchmark result — 53229043504 benchmark SUCCESS; candidate PARK for adoption
+
+AMD EPYC 9V74, numpy 2.5.3, 108 standalone raw-bit cases passed. All 18 fresh processes have exact native/candidate digest and final RNG state within workload; candidate routes each realistic trial 6144 direct + 6144 in-place and diagnostic 4 + 4. Median of three trials per mode (seconds and KiB):
+
+| Workload | Native / candidate sampling CPU | Native / candidate worker CPU | Native / candidate peak RSS |
+|---|---:|---:|---:|
+| sparse 4096 x 1001 x 3 | 0.118571 / 0.161902 (+36.54%) | 0.230511 / 0.274363 (+19.02%) | 59848 / 59784 (-0.11%) |
+| dense 4096 x 1001 x 3 | 0.236791 / 0.279602 (+18.08%) | 0.348940 / 0.392366 (+12.45%) | 59788 / 59780 (-0.01%) |
+| wide diagnostic 4 x 2M x 2 | 0.092221 / 0.075232 (-18.42%) | 0.217210 / 0.224849 (+3.52%) | 121900 / 137416 (+12.73%) |
+
+Wall medians sparse 0.230525 / 0.274360; dense 0.348967 / 0.392371; wide 0.217220 / 0.224886. No meaningful normal-batch RSS reduction; normal CPU regresses beyond within-mode spread. Diagnostic wide sampling speed does not translate into worker speed/memory, fresh process RSS includes allocation, RNG and digest copies. Do not infer exact allocator attribution. Hypothesis of useful direct/in-place sampling allocation improvement falsified for tested workloads. Preserve result; do not merge into D2 or stage. Full native contract job still running. Further E3 work only on distinct mathematical hypothesis (e.g. true early-zero inverse interpolation, not another mask allocation rearrangement), justified by actual native route density and materiality. No new performance run authorized by this checkpoint.
